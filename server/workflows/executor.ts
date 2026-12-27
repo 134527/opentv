@@ -90,6 +90,31 @@ import { CanvasRevisionConflictError, type ProjectStore } from '../projects/stor
 import type { TrackingCaller, TrackingRunScope } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 
+function mediaBatchCount(node: CanvasNode) {
+  return Math.max(1, Math.min(4, Math.round(node.data.batchCount ?? 1)));
+}
+
+// Walk backwards through scheduling edges, including implicit locked references.
+// Keep independent work, recovery jobs and every input still needed by a live consumer.
+function unusedEditInputs(nodes: CanvasNode[], edges: CanvasEdge[], invalid: ReadonlyMap<string, NodeValidationError>,
+  recovering: (node: CanvasNode) => boolean) {
+  const unused = new Set<string>();
+  if (!invalid.size) return unused;
+  const consumers = new Map<string, string[]>();
+  const planned = new Set(nodes.map(node => node.id));
+  for (const { source, target } of edges) {
+    if (!planned.has(target)) continue;
+    const targets = consumers.get(source) ?? [];
+    targets.push(target);
+    consumers.set(source, targets);
+  }
+  for (const node of nodes.toReversed()) {
+    if (consumers.get(node.id)?.every(id => invalid.has(id) || unused.has(id)) &&
+        !invalid.has(node.id) && !recovering(node)) unused.add(node.id);
+  }
+  return unused;
+}
+
 function isWorkspaceFatalError(error: unknown): boolean {
   return (error instanceof OpenDesignMediaError && (error.status === 401 || (error.status === 402 && error.phase !== 'download'))) || (error instanceof LinkError && (error.status === 401 || error.status === 402));
 }
@@ -2019,7 +2044,7 @@ export class WorkflowExecutor {
       ? { node: requestedNode, requiredProviderId: undefined } : bindExecutionProvider(requestedNode, options);
     if (!accepted && !pending) requireUpscaleReview(effectiveNode, options);
     const requestedCount = !(replace && switched) && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
-      ? Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1))) : 1;
+      ? mediaBatchCount(effectiveNode) : 1;
     let succeededCount = 0;
     const startGeneration = () => trace.start({
       workId: project.id, canvasId: canvas.id, nodeId, nodeType: effectiveNode.type,
@@ -3825,6 +3850,8 @@ export class WorkflowExecutor {
     }
 
     const editSources = new Map<string, Blob>();
+    const invalidEdits = new Map<string, NodeValidationError>();
+    const imageCounts = new Map<string, number>();
     const validationContexts = new Map<string, NodeModelValidationContext>();
     if (totalNodes > 0) {
       try {
@@ -3835,6 +3862,9 @@ export class WorkflowExecutor {
         for (const batch of batches) {
           for (const original of batch) {
             const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
+            if (requested.type === 'image') {
+              imageCounts.set(`__planned_image__:${requested.id}`, mediaBatchCount(requested));
+            }
             if (!stopOnError && requested.type !== 'video') {
               if (images && requested.type === 'image') {
                 // Only predict the route. Input validation still belongs to this node, not its siblings.
@@ -3852,16 +3882,40 @@ export class WorkflowExecutor {
             if (!stopOnError) {
               await this.providers.preflightSyncVideo?.(node, { mode: resolveCanvasVideoMode(initialCanvas, node),
                 requireProvider: !!requiredProviderId, syncBinding }, options.signal);
-              continue;
+              if ((node.data.mode?.trim() && canonicalizeVideoMode(node.data.mode) !== 'video-to-video') ||
+                  !getOrderedIncomingEntries(initialCanvas, node.id).some(({ source }) =>
+                    source.type === 'image' && planned.has(source.id))) continue;
             }
+            let checkingEdit = false;
             try {
               const referenceReview = options.referenceReviews?.get(node.id);
               const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
                 options.signal, options.canAccessProject, referenceReview);
-              validatedNodes.push(node);
               if (requiredProviderId) context.requireProvider = true;
+              // Expand only deduplicated direct styles. Lock-only references and frame inputs
+              // retain their normal placeholders, even when the same producer is wired twice.
+              if (context.videoEditInputs) {
+                context.videoEditInputs.styles = context.videoEditInputs.styles.flatMap(path =>
+                  Array.from({ length: imageCounts.get(path) ?? 1 }, (_, i) => i ? `${path}:${i}` : path));
+              }
+              if (!stopOnError) {
+                if (context.videoEditInputs) {
+                  checkingEdit = true;
+                  await validateBindings(this.providers, [node], options.signal,
+                    new Map([[node.id, { ...context, syncBinding }]]), editSources, true);
+                }
+                continue;
+              }
+              validatedNodes.push(node);
               validationContexts.set(node.id, { ...context, syncBinding });
             } catch (error) {
+              if (!stopOnError) {
+                options.signal?.throwIfAborted();
+                if (error instanceof CanvasRevisionConflictError || isWorkspaceFatalError(error)) throw error;
+                // Leave unrelated input and provider errors to normal per-node execution.
+                if (checkingEdit && error instanceof NodeValidationError) invalidEdits.set(node.id, error);
+                continue;
+              }
               if (error instanceof NodeValidationError) {
                 const formatted = formatWorkflowValidationIssue(
                   {
@@ -3969,9 +4023,12 @@ export class WorkflowExecutor {
     const imageReservations = images && new images.ImageReservations();
     const videoReservations = media && new media.WorkflowReservations();
     try {
-      const allPlannedIds = new Set(levels.flat().map(n => n.id));
+      const nodes = levels.flat();
+      const unused = unusedEditInputs(nodes, dependencies.edges, invalidEdits, node => Boolean(recovering(node)));
+      const scheduledNodes = nodes.filter(node => !unused.has(node.id));
+      const allPlannedIds = new Set(scheduledNodes.map(n => n.id));
       const latestAtStart = media && videoReservations
-        ? await media.reserveWorkflow(this.store, project, initialCanvas, levels.flat(), videoReservations, imageReservations)
+        ? await media.reserveWorkflow(this.store, project, initialCanvas, scheduledNodes, videoReservations, imageReservations)
         : await this.store.getCanvas(project.id, initialCanvas.id);
       const staleErrorClearMap = staleErrorUpdates(latestAtStart.nodes, id =>
         allPlannedIds.has(id) && !this.activeNodeJobs.has(this.nodeExecutionKey(project.id, initialCanvas.id, id)));
@@ -3987,6 +4044,23 @@ export class WorkflowExecutor {
         let ready: CanvasNode[] = [];
         for (const node of level) {
           signal.throwIfAborted();
+          if (unused.has(node.id)) {
+            unavailable.add(node.id);
+            nodeFailures.push({ nodeId: node.id, reason: 'skipped' });
+            continue;
+          }
+          const invalid = invalidEdits.get(node.id);
+          if (invalid && !recovering(node)) {
+            unavailable.add(node.id);
+            failedNodes++;
+            failures.push(`${node.data.label} · ${invalid.message}`);
+            nodeFailures.push(nodeFailure(node, invalid));
+            await this.setNodeStatus(project.id, initialCanvas.id, node.id, 'error', {
+              batchWarning: 0, errorMessage: invalid.message,
+            }, undefined, revision, jobId);
+            videoReservations?.release(node.id);
+            continue;
+          }
           // Propagate a failed dependency through the graph, even if a prior take exists.
           if (!recovering(node) && incoming.get(node.id)?.some(id => unavailable.has(id))) {
             unavailable.add(node.id);

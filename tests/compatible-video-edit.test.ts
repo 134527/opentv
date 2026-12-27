@@ -42,6 +42,7 @@ async function setup(t: TestContext, uncertain = false) {
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === baseUrl + '/models') return Response.json({ data: [
       { id: 'image-generator', type: 'image' },
+      { ...row, id: 'one-style', capabilities: { ...capabilities, max_input_images: 1 } },
       { id: 'limit/video-to-video', type: 'video', capabilities: { max_input_videos: 1 } },
       { ...row, id: 'many-styles', capabilities: { ...capabilities, max_input_images: 4 } },
       { ...row, id: 'studio/video-to-video' }, { ...row, id: 'disabled-edit', available: false },
@@ -121,6 +122,102 @@ test('workflow posts the actual source MP4 and ordered styles once, then uses th
   for (const [index, style] of form.getAll('reference_images').entries()) {
     assert.deepEqual(Buffer.from(await (style as File).arrayBuffer()), styles[index]);
   }
+});
+
+async function plannedEdit(t: TestContext, batchCount: number, mode?: string) {
+  const { service, posts, root } = await setup(t);
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Planned styles' });
+  const ids = [project.id, canvas.id] as const;
+  const source = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: video, filename: 'clip.mp4' });
+  const { node: image } = await store.addNode(...ids, { type: 'image', data: {
+    providerId, model: 'image-generator', prompt: 'Snow', batchCount,
+  } });
+  const { node: edit } = await store.addNode(...ids, { type: 'video', data: {
+    providerId, model: 'one-style', mode, prompt: request.prompt, inputAssets: [source],
+  } });
+  await store.connectNodes(...ids, { source: image.id, target: edit.id });
+  const gateway = createWorkflowProviderAdapter(service);
+  const generate = t.mock.method(gateway, 'generateImage', async () => ({
+    providerId, model: 'image-generator', outputs: [{ buffer: styles[0], mimeType: 'image/png' }],
+  }));
+  return { ids, store, image, edit, source, generate, posts, gateway, executor: new WorkflowExecutor(store, gateway) };
+}
+
+for (const mode of [request.mode, undefined]) {
+  for (const stopOnError of [true, false]) {
+    test(`reject a planned style batch before generation (mode=${mode}, stopOnError=${stopOnError})`, async t => {
+      const { ids, executor, generate, posts, edit } = await plannedEdit(t, 4, mode);
+      const run = executor.runWorkflow(...ids, { all: true, stopOnError });
+      if (stopOnError) await assert.rejects(run, { name: 'NodeValidationError', message: /style images/ });
+      else {
+        const { job, canvas } = await run;
+        assert.equal(job.status, 'error');
+        assert.match(canvas.nodes.find(n => n.id === edit.id)!.data.errorMessage!, /style images/);
+      }
+      assert.equal(generate.mock.callCount(), 0);
+      assert.equal(posts.length, 0);
+    });
+  }
+}
+
+for (const stopOnError of [true, false]) {
+  test(`a single style reaches the edit alongside locked character text (stopOnError=${stopOnError})`, async t => {
+    const { ids, store, executor, generate, posts } = await plannedEdit(t, 1, stopOnError ? request.mode : undefined);
+    const locked = await store.saveAssetBuffer(ids[0], { kind: 'image', buffer: styles[1], filename: 'hero.png' });
+    await store.updateProject(ids[0], { entities: [{ id: 'hero', name: 'Hero', kind: 'character', description: '',
+      visualPrompt: 'blue scarf', refAssetPath: locked.relativePath }] });
+    await store.updateCanvas(...ids, { consistencyLock: { locked: true, characterIds: ['hero'] } });
+    assert.equal((await executor.runWorkflow(...ids, { all: true, stopOnError })).job.status, 'completed');
+    assert.equal(generate.mock.callCount(), 1);
+    const files = posts[0].getAll('reference_images') as File[];
+    assert.equal(files.length, 1);
+    assert.deepEqual(Buffer.from(await files[0].arrayBuffer()), styles[0]);
+    assert.match(String(posts[0].get('prompt')), /blue scarf/);
+  });
+}
+
+test('continuing preserves shared styles and independent work', async t => {
+  const { ids, store, executor, generate, posts, image, edit, source } = await plannedEdit(t, 4, request.mode);
+  const { node: unused } = await store.addNode(...ids, { type: 'image', data: {
+    providerId, model: 'image-generator', prompt: 'Ice',
+  } });
+  await store.connectNodes(...ids, { source: unused.id, target: edit.id });
+  const { node: valid } = await store.addNode(...ids, { type: 'video', data: {
+    providerId, model: 'many-styles', mode: request.mode, prompt: 'Winter', inputAssets: [source],
+  } });
+  await store.connectNodes(...ids, { source: image.id, target: valid.id });
+  const { node: independent } = await store.addNode(...ids, { type: 'image', data: {
+    providerId, model: 'image-generator', prompt: 'Beach',
+  } });
+  const { job, canvas } = await executor.runWorkflow(...ids, { all: true, stopOnError: false });
+  assert.equal(job.status, 'error');
+  assert.equal(job.nodeFailures?.find(f => f.nodeId === unused.id)?.reason, 'skipped');
+  assert.equal(canvas.nodes.find(n => n.id === independent.id)!.data.status, 'completed');
+  assert.equal(generate.mock.callCount(), 5);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].getAll('reference_images').length, 4);
+});
+
+test('continuing keeps a planned style batch needed as a fresh locked reference', async t => {
+  const { ids, store, executor, gateway, generate, image } = await plannedEdit(t, 4);
+  await store.updateProject(ids[0], { entities: [{ id: 'hero', name: 'Hero', kind: 'character', description: '',
+    visualPrompt: 'blue scarf', refNodeId: image.id }] });
+  await store.updateCanvas(...ids, { consistencyLock: { locked: true, characterIds: ['hero'] } });
+  await store.addNode(...ids, { type: 'video', data: {
+    providerId, model: 'generate', mode: 'reference-to-video', prompt: 'Waves',
+  } });
+  const validate = gateway.validateMediaBindings;
+  gateway.validateMediaBindings = (...args) => validate(args[0].filter(n => n.data.mode !== 'reference-to-video'),
+    args[1], args[2], args[3]);
+  const videoCall = t.mock.method(gateway, 'generateVideo', async () => ({
+    model: 'generate', outputs: [{ buffer: video, mimeType: 'video/mp4' }],
+  }));
+  const { job } = await executor.runWorkflow(...ids, { all: true, stopOnError: false });
+  assert.equal(job.status, 'error');
+  assert.equal(generate.mock.callCount(), 4);
+  assert.equal(videoCall.mock.callCount(), 1);
+  assert.equal(videoCall.mock.calls[0].arguments[0]!.referenceImagePaths?.length, 4);
 });
 
 test('plain edits use only model, prompt and video, and a replay never posts again', async t => {
