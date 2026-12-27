@@ -19,13 +19,14 @@ export function isWorkspaceFatalError(error: unknown): boolean {
 
 export async function preflightWorkflow({
   levels, concurrency, totalNodes, stopOnError, initialCanvas, options, providers, editSources,
-  predictImageRoutes, recovering, prepare,
+  predictImageRoutes, recovering, prepare, lockedImages,
 }: {
   levels: CanvasNode[][];
   concurrency: number;
   totalNodes: number;
   stopOnError: boolean;
   initialCanvas: CanvasDocument;
+  lockedImages: CanvasNode[];
   options: RunWorkflowOptions;
   providers: ProviderGatewayLike;
   editSources: Map<string, Blob>;
@@ -35,6 +36,7 @@ export async function preflightWorkflow({
 }) {
   const validationContexts = new Map<string, NodeModelValidationContext>();
   const referenceErrors = new Map<string, NodeValidationError>();
+  const consistencyEdges: Pick<CanvasEdge, 'source' | 'target'>[] = [];
   const planned = new Set<string>();
   const plannedSheets = new Map<string, string[]>();
   const validatedNodes: CanvasNode[] = [];
@@ -48,6 +50,14 @@ export async function preflightWorkflow({
         plannedSheets.set(path, Array.from({ length: generationCount(requested) }, (_, i) => `${path}:${i}`));
       }
       if (!stopOnError && requested.type !== 'video') {
+        // Later image batches can read fresh locked outputs without a wire.
+        // Count these consumers for pruning only, since the references are optional.
+        if (requested.type === 'image' && lockedImages.length && !recovering(original) &&
+            normalizeImageMode(requested.data.mode, requested.data.model) !== 'upscale') {
+          for (const { id } of lockedImages) {
+            if (planned.has(id)) consistencyEdges.push({ source: id, target: requested.id });
+          }
+        }
         if (predictImageRoutes && requested.type === 'image') {
           // Only predict the route. Input validation still belongs to this node, not its siblings.
           const incoming = getOrderedIncomingEntries(initialCanvas, requested.id);
@@ -110,12 +120,12 @@ export async function preflightWorkflow({
     for (const node of batch) planned.add(node.id);
   }
   if (validatedNodes.length) await validateBindings(providers, validatedNodes, options.signal, validationContexts, editSources, true);
-  return referenceErrors;
+  return { referenceErrors, consistencyEdges };
 }
 
 export function planWorkflowBranches(
   plannedNodes: CanvasNode[],
-  edges: CanvasEdge[],
+  edges: Pick<CanvasEdge, 'source' | 'target'>[],
   incoming: ReadonlyMap<string, string[]>,
   referenceErrors: ReadonlyMap<string, NodeValidationError>,
   recovering: (node: CanvasNode) => boolean,

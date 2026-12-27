@@ -6,7 +6,7 @@ import { classifyNodeStatusPatch, retainOrderState, settledIdleStatus, staleErro
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
 import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image.ts';
 import type { ReferenceReview } from '../../shared/video-references.ts';
-import { workflowLevels, referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
+import { lockedReferenceImages, workflowLevels, referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
 import { usesRunway } from '../../shared/runway.ts';
 import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { imageOrigin, resolveEditInputs, type ImageEditInputs } from './image-inputs.ts';
@@ -3822,14 +3822,16 @@ export class WorkflowExecutor {
 
     const editSources = new Map<string, Blob>();
     let referenceErrors = new Map<string, NodeValidationError>();
+    let consistencyEdges: Pick<CanvasEdge, 'source' | 'target'>[] = [];
     if (totalNodes > 0) {
       try {
-        referenceErrors = await preflightWorkflow({
+        ({ referenceErrors, consistencyEdges } = await preflightWorkflow({
+          lockedImages: lockedReferenceImages(initialCanvas, project.entities),
           levels, concurrency, totalNodes, stopOnError, initialCanvas, options, providers: this.providers, editSources,
           predictImageRoutes: !!images, recovering,
           prepare: (node, planned) => this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
             options.signal, options.canAccessProject, options.referenceReviews?.get(node.id)),
-        });
+        }));
       } catch (error) {
         if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
           this.tracker?.trackWorkflowRunFinished({
@@ -3920,7 +3922,7 @@ export class WorkflowExecutor {
     try {
       const plannedNodes = levels.flat();
       const { allPlannedIds, pruned, blocked } = planWorkflowBranches(
-        plannedNodes, dependencies.edges, incoming, referenceErrors, recovering,
+        plannedNodes, [...dependencies.edges, ...consistencyEdges], incoming, referenceErrors, recovering,
       );
       const latestAtStart = media && videoReservations
         ? await media.reserveWorkflow(this.store, project, initialCanvas,
