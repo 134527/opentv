@@ -206,6 +206,7 @@ it('keeps a saved frame when ComfyUI returns documents and still accepts a valid
     providerId, model: 'local/minimax-h3-image', prompt: 'blue', saveToPath,
   }), { code: 'LOCAL_OUTPUT_INVALID' });
   assert.deepEqual(await readFile(saveToPath), png);
+  files[0][1] = Buffer.from('\x1b[31m<html>Unavailable</html>\x1b[0m');
   files[1][1] = png;
   const result = await generateLocalImage({ baseUrl, notes: 'engine=freevideo', model: 'local/minimax-h3-image', prompt: 'blue' });
   assert.deepEqual(result.outputs.map(o => o.buffer), [png]);
@@ -234,9 +235,19 @@ for (const [engine, type, slot] of [
       providerId, model: 'local/minimax-h3-image', prompt: 'blue', saveToPath: paths[0],
     });
     const saved = () => Promise.all(paths.map(path => readFile(path)));
-    for (const body of ['<html>private-detail</html>', '{"error":"private-detail"}']) {
-      files[slot][1] = Buffer.from(body);
-      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    const html = '<html>private-detail</html>';
+    for (const body of [
+      Buffer.from(html), Buffer.from('{"error":"private-detail"}'),
+      Buffer.from('\x1b[31m' + html + '\x1b[0m'),
+      Buffer.from('\ufeff' + html, 'utf16le'),
+      Buffer.from('\ufeff' + html, 'utf16le').swap16(),
+    ]) {
+      files[slot][1] = body;
+      await assert.rejects(run(), error => {
+        assert.ok(error instanceof Error);
+        assert.doesNotMatch(error.message, /private-detail/);
+        return 'code' in error && error.code === 'LOCAL_OUTPUT_INVALID';
+      });
       assert.deepEqual(await saved(), previous);
     }
     files[slot][1] = frames[slot];
@@ -295,9 +306,12 @@ it('uses a complete preview batch when all saved images fail and previews includ
 });
 
 it('retains SVG image outputs with an XML declaration', async t => {
-  const svg = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>');
-  const result = await generateLocalImage(await workflow(t, [['art.svg', svg, 'image/svg+xml']]));
-  assert.deepEqual(result.outputs.map(o => o.buffer), [svg]);
+  const svg = '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>';
+  const utf16 = Buffer.from('\ufeff' + svg, 'utf16le');
+  const frames = [Buffer.from(svg), utf16, Buffer.from(utf16).swap16()];
+  const files: Candidate[] = frames.map((frame, i) => [i + '.svg', frame, 'image/svg+xml']);
+  const result = await generateLocalImage(await workflow(t, files));
+  assert.deepEqual(result.outputs.map(o => o.buffer), frames);
 });
 
 it('keeps the previous clip when a ComfyUI video download returns an error document', async t => {

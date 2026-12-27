@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { localFailure } from './local-diagnostics.ts';
 import { localImageMime } from './local-image-format.ts';
 import type { LocalMediaOutput } from './local-video.ts';
@@ -6,9 +7,13 @@ export function invalidLocalImage(buffer: Buffer) {
   if (!buffer.length) return true;
   // A proxy can serve an error page with HTTP 200 and an image content type.
   // Check the prefix without requiring a specific codec or rejecting SVG markup.
-  const prefix = buffer.toString('utf8', 0, 512).trimStart();
+  const bytes = buffer.subarray(0, 512);
+  const bom = bytes.length >= 2 ? bytes.readUInt16BE(0) : 0;
+  const prefix = bom === 0xfffe || bom === 0xfeff
+    ? new TextDecoder(bom === 0xfffe ? 'utf-16le' : 'utf-16be').decode(bytes)
+    : bytes.toString('utf8');
   if (prefix.includes('\0')) return false;
-  let content = prefix.replace(/^<\?xml[^>]*>\s*/i, '');
+  let content = stripVTControlCharacters(prefix).trimStart().replace(/^<\?xml[^>]*>\s*/i, '');
   while (content.startsWith('<!--')) {
     const end = content.indexOf('-->', 4);
     if (end < 0) break;
