@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { it, beforeEach, type TestContext } from 'node:test';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
-import { makeValidPng } from './fixtures/media.ts';
+import { makeValidPng, VALID_MP4_BUFFER, makeValidWav } from './fixtures/media.ts';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
@@ -325,6 +325,30 @@ it('keeps the previous clip when a ComfyUI video download returns an error docum
 });
 
 for (const engine of ['comfyui', 'freevideo']) {
+  it(engine + ' keeps animated GIF, MKV and MP4 outputs alongside auxiliary files', async t => {
+    // Each nine-byte LZW sequence clears the dictionary and paints 20 pixels.
+    const frame = (sequence: string) => Buffer.concat([
+      Buffer.from('21f904000a0000002c00000000c800c8000008', 'hex'),
+      Buffer.alloc(100 * 181, Buffer.concat([Buffer.of(180), Buffer.alloc(180, Buffer.from(sequence, 'hex'))])),
+      Buffer.from('02010100', 'hex'),
+    ]);
+    const gif = Buffer.concat([
+      Buffer.from('474946383961c800c800f70000', 'hex'),
+      Buffer.alloc(256 * 3, Buffer.from('404040ffffff', 'hex')),
+      frame('0001081c48b0204100'), frame('0003081c48b020c100'), Buffer.of(0x3b),
+    ]);
+    const mkv = Buffer.from('1a45dfa39f4286810142f7810142f2810442f381084282886d6174726f736b61878104858102', 'hex');
+    const opts = await workflow(t, [
+      ['animation.gif', gif, 'image/gif'], ['preview.png', makeValidPng(), 'image/png'],
+      ['movie.mkv', mkv, 'video/x-matroska'],
+      ['track.wav', makeValidWav(), 'audio/wav'], ['metadata.json', Buffer.from('{}'), 'application/json'],
+      ['clip.mp4', VALID_MP4_BUFFER, 'video/mp4'],
+    ]);
+    const result = await generateLocalVideo({ ...opts, notes: 'engine=' + engine });
+    assert.equal(result.predictionId, 'job');
+    assert.deepEqual(result.outputs.map(o => o.buffer), [gif, mkv, VALID_MP4_BUFFER]);
+  });
+
   for (const type of [undefined, null, 'output']) {
     for (const status of [200, 206]) {
       it(`${engine} leaves all saved clips intact when one of them is an error page (type ${type}, HTTP ${status})`, async t => {
@@ -334,7 +358,6 @@ for (const engine of ['comfyui', 'freevideo']) {
         const clip = (id: number) => Buffer.concat([mp4, Buffer.from([id])]);
         const previous = paths.map((_, i) => clip(i));
         const clips = paths.map((_, i) => clip(i + 10));
-        await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
         const files: Candidate[] = clips.map((body, i) => [i + '.mp4', body, 'video/mp4', status, type]);
         const { baseUrl } = await workflow(t, files);
         const service = new ProviderService(join(dir, 'config.json'));
@@ -356,15 +379,23 @@ for (const engine of ['comfyui', 'freevideo']) {
             [Buffer.from('Gateway 网关错误', 'utf16le').swap16(), 'video/mp4'],
             [Buffer.from('\x1b[31m<html>Unavailable</html>\x1b[0m'), 'text/html'],
             [Buffer.from('\x1b[1;31mBad gateway\x1b[0m'), 'video/mp4'],
+            [Buffer.from('网关错误', 'utf16le'), 'text/plain; charset=utf-16le'],
+            [Buffer.from('网关错误', 'utf16le').swap16(), 'text/plain; charset=utf-16be'],
+            [Buffer.from('网关错误', 'utf16le'), 'video/mp4'],
+            [Buffer.from('网关错误', 'utf16le').swap16(), 'video/mp4'],
+            [Buffer.from('\x1b[0m'), 'video/mp4'],
+            ...[502, 503, 504, 505, 506, 507, 508].map(length =>
+              [Buffer.from('\x1b[31m' + 'x'.repeat(length) + '\x1b[0m'), 'video/mp4'] as const),
           ] as const) {
+            await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
             files[slot] = [slot + '.mp4', body, mime, status, type];
             await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
             assert.deepEqual(await saved(), previous);
+            files[slot] = [slot + '.mp4', clips[slot], 'video/mp4', status, type];
+            await run();
+            assert.deepEqual(await saved(), clips);
           }
-          files[slot] = [slot + '.mp4', clips[slot], 'video/mp4', status, type];
         }
-        await run();
-        assert.deepEqual(await saved(), clips);
         // An empty file from a placeholder node is not a failed clip.
         files[0][1] = Buffer.alloc(0);
         const result = await run();

@@ -181,21 +181,32 @@ function couldBeImage({ filename, format }: ComfyHistoryOutputItem) {
 
 // Ignore terminal formatting, but keep binary control bytes as evidence of a container.
 function printable(text: string) {
-  return /^[^\x00-\x08\x0b\x0e-\x1f\x7f]+$/.test(stripVTControlCharacters(text));
+  return !/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(stripVTControlCharacters(text));
 }
 
-function isText(buffer: Buffer) {
+function isText(buffer: Buffer, header: string | null) {
+  if (!buffer.length || localImageMime(buffer)) return false;
   const prefix = buffer.toString('latin1', 0, 512);
   if (/^(?:\xff\xfe|\xfe\xff)/.test(prefix) || printable(prefix)) return true;
-  // Matroska's EBML header can contain short runs of zero-padded values.
-  if (!prefix.includes('\0') || prefix.length % 2 || prefix.startsWith('\x1a\x45\xdf\xa3')) return false;
+  // Look ahead only to finish a split ANSI sequence, not into the next one.
+  const escape = prefix.lastIndexOf('\x1b');
+  if (escape >= 0 && buffer.length > 512) {
+    const sequence = /^\x1b\[[0-?]*[ -/]*[@-~]/.exec(buffer.toString('latin1', escape, 512 + 64));
+    if (sequence && escape + sequence[0].length > 512 && printable(prefix.slice(0, escape))) return true;
+  }
+  // EBML and ISO BMFF headers can look like zero-padded characters.
+  if (prefix.startsWith('\x1a\x45\xdf\xa3') || prefix.slice(4, 8) === 'ftyp') return false;
+  if (/^text\/[^;]+;.*\bcharset\s*=\s*"?utf-?16(?:le|be)?\b/i.test(header ?? '')) return true;
+  if (prefix.length % 2) return false;
 
-  // Without a BOM, look for adjacent Latin characters in one byte order.
-  // Check controls after decoding so punctuation and other scripts can coexist.
+  // A localized message may have no zero bytes. Don't reinterpret plain ASCII
+  // with a trailing NUL as a string of unrelated Unicode letters.
+  const localized = /[^\0\t\n\r -~]/.test(prefix);
   const bytes = buffer.subarray(0, prefix.length);
   for (const encoding of ['utf-16le', 'utf-16be']) {
     const text = new TextDecoder(encoding).decode(bytes);
     if (/[\t\n\r -~\xa0-\xff]{2}|^[\t\n\r -~\xa0-\xff]$/.test(text) && printable(text)) return true;
+    if (localized && /\p{L}{2}/u.test(text) && /^[\p{L}\p{M}\p{N}\p{P}\s]+$/u.test(text)) return true;
   }
   return false;
 }
@@ -235,7 +246,7 @@ export async function collectComfyOutputs(
       }
       const { buffer, header, sourceUrl } = file;
       // An empty file can come from a placeholder node, so it is not a failed clip.
-      const failedClip = !image && isText(buffer) && (declaresVideo(item) || /^video\//i.test(header?.trim() ?? ''));
+      const failedClip = !image && (declaresVideo(item) || /^video\//i.test(header?.trim() ?? '')) && isText(buffer, header);
       const mimeType = matchingComfyMime(buffer, header, filename, image);
       if (mimeType && !failedClip) {
         outputs.push({ buffer, mimeType, sourceUrl });
