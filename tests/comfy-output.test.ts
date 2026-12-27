@@ -381,8 +381,12 @@ for (const engine of ['comfyui', 'freevideo']) {
             [Buffer.from('\x1b[1;31mBad gateway\x1b[0m'), 'video/mp4'],
             [Buffer.from('网关错误', 'utf16le'), 'text/plain; charset=utf-16le'],
             [Buffer.from('网关错误', 'utf16le').swap16(), 'text/plain; charset=utf-16be'],
-            [Buffer.from('网关错误', 'utf16le'), 'video/mp4'],
-            [Buffer.from('网关错误', 'utf16le').swap16(), 'video/mp4'],
+            ...['网关错误', '❌ 网关错误', '⚠️ 网关错误', '⚠️ Ошибка шлюза', '❌ خطأ في البوابة', '网关错误\0', '网关错误\0\0']
+              .flatMap(message => [
+                [Buffer.from(message, 'utf16le'), 'video/mp4'] as const,
+                [Buffer.from(message, 'utf16le').swap16(), 'video/mp4'] as const,
+              ]),
+            [Buffer.from('\x1b[31mBad gateway\x1b'), 'video/mp4'],
             [Buffer.from('\x1b[0m'), 'video/mp4'],
             ...[502, 503, 504, 505, 506, 507, 508].map(length =>
               [Buffer.from('\x1b[31m' + 'x'.repeat(length) + '\x1b[0m'), 'video/mp4'] as const),

@@ -188,6 +188,8 @@ function isText(buffer: Buffer, header: string | null) {
   if (!buffer.length || localImageMime(buffer)) return false;
   const prefix = buffer.toString('latin1', 0, 512);
   if (/^(?:\xff\xfe|\xfe\xff)/.test(prefix) || printable(prefix)) return true;
+  // A truncated terminal reset may leave just the escape byte at EOF.
+  if (buffer.length === prefix.length && prefix.endsWith('\x1b') && printable(prefix.slice(0, -1))) return true;
   // Look ahead only to finish a split ANSI sequence, not into the next one.
   const escape = prefix.lastIndexOf('\x1b');
   if (escape >= 0 && buffer.length > 512) {
@@ -206,7 +208,7 @@ function isText(buffer: Buffer, header: string | null) {
   for (const encoding of ['utf-16le', 'utf-16be']) {
     const text = new TextDecoder(encoding).decode(bytes);
     if (/[\t\n\r -~\xa0-\xff]{2}|^[\t\n\r -~\xa0-\xff]$/.test(text) && printable(text)) return true;
-    if (localized && /\p{L}{2}/u.test(text) && /^[\p{L}\p{M}\p{N}\p{P}\s]+$/u.test(text)) return true;
+    if (localized && /\p{L}{2}/u.test(text) && /^[\p{L}\p{M}\p{N}\p{P}\p{S}\s]+\0*$/u.test(text)) return true;
   }
   return false;
 }
