@@ -7,7 +7,7 @@ import { inputImageMessage, inputImageCode } from '../../shared/content-policy.t
 import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image.ts';
 import type { ReferenceReview } from '../../shared/video-references.ts';
 import { referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
-import { computeProtectedNodeIds, computeTopologicalLevels, expandPlannedReferences, generationCount, incomingSources, unusedWorkflowInputs } from './workflow-plan.ts';
+import { computeProtectedNodeIds, computeTopologicalLevels, expandPlannedReferences, generationCount, incomingSources, planWorkflowExecution } from './workflow-plan.ts';
 import { usesRunway } from '../../shared/runway.ts';
 import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { imageOrigin, resolveEditInputs, type ImageEditInputs } from './image-inputs.ts';
@@ -3927,7 +3927,7 @@ export class WorkflowExecutor {
     }
 
     const unavailable = new Set<string>();
-    const unused = unusedWorkflowInputs(levels, dependencies.edges, limitFailures, recovering);
+    const plan = planWorkflowExecution(levels, dependencies, project.entities, limitFailures, recovering);
     const recoveredVideos = new Set<string>();
     const failures: string[] = [];
     const nodeFailures: NonNullable<WorkflowJob['nodeFailures']> = [];
@@ -3952,7 +3952,7 @@ export class WorkflowExecutor {
     const imageReservations = images && new images.ImageReservations();
     const videoReservations = media && new media.WorkflowReservations();
     try {
-      const scheduledNodes = levels.flat().filter(node => !unused.has(node.id));
+      const scheduledNodes = plan.levels.flat().filter(node => !plan.unused.has(node.id));
       const allPlannedIds = new Set(scheduledNodes.map(n => n.id));
       const latestAtStart = media && videoReservations
         ? await media.reserveWorkflow(this.store, project, initialCanvas, scheduledNodes, videoReservations, imageReservations)
@@ -3963,7 +3963,7 @@ export class WorkflowExecutor {
         await this.setNodesTransientStatus(project.id, initialCanvas.id, staleErrorClearMap, revision, jobId);
       }
 
-      for (const level of levels) {
+      for (const level of plan.levels) {
         if (level.some(node => node.type === 'video')) orderProject = await this.store.getProject(projectId);
         if (this.cancelledJobs.has(jobId) || signal.aborted) {
           throw new Error('工作流已取消');
@@ -3973,7 +3973,7 @@ export class WorkflowExecutor {
           signal.throwIfAborted();
           const limit = limitFailures.get(node.id);
           // Report the limit on its consumer, even if we skipped its inputs.
-          if (limit || unused.has(node.id)) {
+          if (limit || plan.unused.has(node.id)) {
             unavailable.add(node.id);
             if (limit) {
               failedNodes++;

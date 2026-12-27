@@ -67,7 +67,7 @@ async function compatibleWorkflow(t: TestContext, count: number, discovery: bool
   await addVideo('clip');
   const edges = [{ id: 'link', source: 'shot', target: 'clip' }];
   await store.updateCanvas(...ids, { edges });
-  const run = (stopOnError: boolean) => executor.runWorkflow(...ids, { all: true, stopOnError });
+  const run = (stopOnError: boolean, concurrency?: number) => executor.runWorkflow(...ids, { all: true, stopOnError, concurrency });
   return { run, images, videos, store, ids, addVideo, edges, providers };
 }
 
@@ -109,6 +109,40 @@ test('unrelated model availability errors do not prune planned inputs', async t 
   assert.match(job.error ?? '', /Unavailable/);
   assert.equal(images.length, 1);
 });
+
+for (const concurrency of [2, 3]) for (const prior of [false, true]) {
+  test(`image receives the fresh locked character after staggered completion (concurrency=${concurrency}, prior=${prior})`, async t => {
+    const { run, providers, store, ids, edges, videos } = await compatibleWorkflow(t, 4, false);
+    const old = prior ? toAssetRef(await store.saveAssetBuffer(ids[0], {
+      filename: 'old.png', kind: 'image', buffer: VALID_PNG_BUFFER,
+    })) : undefined;
+    await store.addNode(...ids, { type: 'image', id: 'actor', data: { prompt: 'Actor', outputAssets: old && [old] } });
+    if (concurrency === 3) await store.addNode(...ids, { type: 'image', id: 'slow', data: { prompt: 'Slow' } });
+    await store.addNode(...ids, { type: 'image', id: 'scene', data: { prompt: 'Scene' } });
+    await store.updateProject(ids[0], { entities: [{ id: 'hero', kind: 'character', name: 'Hero',
+      description: '', visualPrompt: '', refNodeId: 'actor' }] });
+    await store.updateCanvas(...ids, { edges, consistencyLock: { locked: true, characterIds: ['hero'] } });
+
+    // Keep the other workers busy until Scene starts, so Actor frees the first slot.
+    const scene = Promise.withResolvers<void>();
+    const calls = new Map<string, string[]>();
+    providers.generateImage = async ({ prompt, consistencyImagePaths }) => {
+      calls.set(prompt, consistencyImagePaths ?? []);
+      if (prompt === 'Scene') scene.resolve();
+      if (prompt === 'Train' || prompt === 'Slow') await scene.promise;
+      return { model: 'mock', outputs: [{ buffer: VALID_PNG_BUFFER, mimeType: 'image/png' }] };
+    };
+    const { canvas, job } = await run(false, concurrency);
+    const fresh = canvas.nodes.find(n => n.id === 'actor')!.data.outputAssets?.[0];
+    assert.ok(fresh && fresh.relativePath !== old?.relativePath);
+    const reference = await store.resolveAssetAbsolutePath(ids[0], fresh.relativePath);
+    assert.deepEqual(calls.get('Scene'), [reference]);
+    if (concurrency === 3) assert.deepEqual(calls.get('Slow'), [reference]);
+    assert.match(job.error ?? '', /clip supports at most 1 input images/);
+    assert.equal(calls.has('Train'), false);
+    assert.deepEqual(videos, []);
+  });
+}
 
 test('valid video retains a shared image and a fresh locked reference after a limit failure', async t => {
   const { run, videos, images, store, ids, edges, addVideo } = await compatibleWorkflow(t, 1, true);

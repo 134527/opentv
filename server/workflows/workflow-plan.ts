@@ -1,6 +1,6 @@
-import { workflowLevels } from '../../shared/canvas-inputs.ts';
-import { isWorkflowSource } from '../../shared/node-validation.ts';
-import type { CanvasDocument, CanvasEdge, CanvasNode } from '../../shared/types.ts';
+import { lockedReferenceImages, workflowLevels } from '../../shared/canvas-inputs.ts';
+import { isWorkflowSource, normalizeImageMode } from '../../shared/node-validation.ts';
+import type { CanvasDocument, CanvasEdge, CanvasNode, StoryEntity } from '../../shared/types.ts';
 
 export function computeTopologicalLevels(
   canvas: CanvasDocument,
@@ -53,30 +53,52 @@ export function expandPlannedReferences(mergedRefPaths: Set<string>, plannedUpst
   }
 }
 
+// Pruning can free a worker before a locked character finishes. Keep the character
+// and wait for its output without wiring it into its own inputs or other characters.
+function imageDependencies(canvas: CanvasDocument, nodes: CanvasNode[], entities?: StoryEntity[]) {
+  const planned = new Set(nodes.map(node => node.id));
+  const sources = lockedReferenceImages(canvas, entities).filter(node => planned.has(node.id));
+  if (!sources.length) return canvas;
+  const ancestors = computeProtectedNodeIds(canvas, sources.map(node => node.id));
+  const edges = [...canvas.edges];
+  for (const node of nodes) {
+    if (node.type !== 'image' || ancestors.has(node.id) || normalizeImageMode(node.data.mode, node.data.model) === 'upscale') continue;
+    for (const { id } of sources) {
+      edges.push({ id: 'lock:' + id + ':' + node.id, source: id, target: node.id });
+    }
+  }
+  return { ...canvas, edges };
+}
+
 // Predict downstream skips, then drop inputs only if every scheduled consumer is blocked.
-export function unusedWorkflowInputs(levels: CanvasNode[][], edges: CanvasEdge[], failures: ReadonlyMap<string, Error>,
+export function planWorkflowExecution(levels: CanvasNode[][], canvas: CanvasDocument, entities: StoryEntity[] | undefined,
+  failures: ReadonlyMap<string, Error>,
   recovering: (node: CanvasNode) => unknown) {
   const unused = new Set<string>();
-  if (!failures.size) return unused;
+  if (!failures.size) return { levels, unused };
   const blocked = new Set(failures.keys());
   const nodes = levels.flat();
   const planned = new Set(nodes.map(node => node.id));
+  const incoming = incomingSources(canvas.edges);
+  for (const node of nodes) {
+    if (recovering(node)) blocked.delete(node.id);
+    else if (incoming.get(node.id)?.some(id => blocked.has(id))) blocked.add(node.id);
+  }
+  // Optional image locks order surviving work without propagating a failed branch.
+  const dependencies = imageDependencies(canvas, nodes.filter(node => !blocked.has(node.id)), entities);
+  if (dependencies !== canvas) levels = computeTopologicalLevels(dependencies, planned);
   const consumers = new Map<string, string[]>();
-  for (const { source, target } of edges) {
+  for (const { source, target } of dependencies.edges) {
     if (!planned.has(target)) continue;
     const targets = consumers.get(source) ?? [];
     targets.push(target);
     consumers.set(source, targets);
   }
-  for (const node of nodes) {
-    if (recovering(node)) blocked.delete(node.id);
-    if (blocked.has(node.id)) for (const target of consumers.get(node.id) ?? []) blocked.add(target);
-  }
-  for (const node of nodes.reverse()) {
+  for (const node of levels.flat().reverse()) {
     if (!blocked.has(node.id) && consumers.get(node.id)?.every(id => blocked.has(id)) && !recovering(node)) {
       blocked.add(node.id);
       unused.add(node.id);
     }
   }
-  return unused;
+  return { levels, unused };
 }

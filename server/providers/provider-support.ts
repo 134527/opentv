@@ -120,7 +120,9 @@ export function checkCompatibleLimits(model: ModelDescriptor, input: {
 }) {
   const limits = model.compatible?.declared;
   if (model.providerKind !== 'openai-compatible') return;
-  const maxImages = limits?.maxInputImages ?? (model.modality === 'video' ? model.capabilities?.maxInputImages : undefined);
+  // An inferred zero leaves the unsupported mode to video validation.
+  const inferred = model.modality === 'video' ? model.capabilities?.maxInputImages : undefined;
+  const maxImages = limits?.maxInputImages ?? (inferred || undefined);
   const { image, lastImage, referenceImages = [], video } = input;
   const count = Number(!!image) + Number(!!lastImage) +
     referenceImages.filter(ref => ref !== image && ref !== lastImage).length;

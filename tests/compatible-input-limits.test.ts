@@ -71,6 +71,12 @@ test('gateway and manual limits use the tightest declaration without inventing d
   assert.equal(model.compatible?.declared.maxInputVideos, 2);
   assert.equal(plain.compatible?.declared.maxInputImages, undefined);
   assert.equal(plain.compatible?.declared.maxInputVideos, undefined);
+  assert.equal(plain.capabilities?.maxInputImages, 0);
+  // Inferred zero means the mode is unsupported. Only an explicit zero is a count limit.
+  checkCompatibleLimits(plain, { image: 'frame.png' });
+  const [zero] = compatibleCatalog({ providerId: 'studio', baseUrl: 'https://studio.invalid/v1' },
+    new Map([['zero', { modality: 'video', maxInputImages: 0 }]]));
+  assert.throws(() => checkCompatibleLimits(zero, { image: 'frame.png' }), /at most 0 input images/);
 });
 
 for (const type of ['image', 'video'] as const) {
