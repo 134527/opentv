@@ -43,9 +43,8 @@ import { applyImageScenarioToPrompt } from '../../shared/image-scenarios.ts';
 import {
   applyNodeOverrides,
   audioGenerationPrompt,
-  canvasMediaInputs, connectedImageAssets, getOrderedIncomingEntries,
+  connectedImageAssets,
   explicitFrameIssue,
-  formatWorkflowValidationIssue,
   isWorkflowSource,
   referenceRoleConflict, lipsyncInputConflict,
   NodeValidationError,
@@ -72,6 +71,7 @@ import type {
   WorkflowJob,
   VideoOrder,
 } from '../../shared/types.ts';
+import { generationCount, isWorkspaceFatalError, planWorkflowBranches, preflightWorkflow } from './workflow-preflight.ts';
 import { LinkError } from '../providers/link.ts';
 import {
   OpenDesignMediaError,
@@ -89,14 +89,6 @@ import { type AudioModelSource, prepareAudioModelUpdate, reconcileAudioNodeModel
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import type { TrackingCaller, TrackingRunScope } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
-
-function generationCount(node: CanvasNode) {
-  return Math.max(1, Math.min(4, Math.round(node.data.batchCount ?? 1)));
-}
-
-function isWorkspaceFatalError(error: unknown): boolean {
-  return (error instanceof OpenDesignMediaError && (error.status === 401 || (error.status === 402 && error.phase !== 'download'))) || (error instanceof LinkError && (error.status === 401 || error.status === 402));
-}
 
 export interface ExecutionTrackingContext {
   ctx?: RequestTrackingContext;
@@ -3820,8 +3812,8 @@ export class WorkflowExecutor {
 
     // Check downstream consent even in workflows that continue after individual errors.
     let orderProject = project;
-    const recovering = (node: CanvasNode) => imageStates.get(node.id)?.lookup || restoreOnlyVideoOrder(orderProject, initialCanvas,
-      applyNodeOverrides(node, { ...options.reviewedOverrides?.get(node.id) }), this.store.mediaBatches);
+    const recovering = (node: CanvasNode) => Boolean(imageStates.get(node.id)?.lookup || restoreOnlyVideoOrder(orderProject,
+      initialCanvas, applyNodeOverrides(node, { ...options.reviewedOverrides?.get(node.id) }), this.store.mediaBatches));
     if (isAdaptation && totalNodes && this.providers.preflightAdaptationMedia) {
       const selected = levels.flat().filter(node => !recovering(node)).map(node => bindExecutionProvider(node, options).node);
       if (selected.length) await this.providers.preflightAdaptationMedia(selected, options.signal);
@@ -3829,87 +3821,15 @@ export class WorkflowExecutor {
     }
 
     const editSources = new Map<string, Blob>();
-    const validationContexts = new Map<string, NodeModelValidationContext>();
-    const referenceErrors = new Map<string, NodeValidationError>();
+    let referenceErrors = new Map<string, NodeValidationError>();
     if (totalNodes > 0) {
       try {
-        const planned = new Set<string>();
-        const plannedSheets = new Map<string, string[]>();
-        const validatedNodes: CanvasNode[] = [];
-        const batches = levels.flatMap((level) => Array.from({ length: Math.ceil(level.length / concurrency) },
-          (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
-        for (const batch of batches) {
-          for (const original of batch) {
-            const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
-            if (requested.type === 'image' && generationCount(requested) > 1 && !imageStates.get(requested.id)?.lookup) {
-              const path = `__planned_image__:${requested.id}`;
-              plannedSheets.set(path, Array.from({ length: generationCount(requested) }, (_, i) => `${path}:${i}`));
-            }
-            if (!stopOnError && requested.type !== 'video') {
-              if (images && requested.type === 'image') {
-                // Only predict the route. Input validation still belongs to this node, not its siblings.
-                const incoming = getOrderedIncomingEntries(initialCanvas, requested.id);
-                validationContexts.set(requested.id, {
-                  mode: requested.data.mode || normalizeImageMode(requested.data.mode, requested.data.model),
-                  hasReferenceImages: canvasMediaInputs(requested, incoming, planned).imageEntries.length > 0,
-                });
-              }
-              continue;
-            }
-            if (imageStates.get(requested.id)?.lookup || restoreOnlyVideoOrder(project, initialCanvas, requested, this.store.mediaBatches)) continue;
-            const { node, requiredProviderId } = bindExecutionProvider(requested, options);
-            const syncBinding = options.expectedVideoSpecs?.[node.id]?.syncBinding;
-            if (!stopOnError) {
-              const mode = resolveCanvasVideoMode(initialCanvas, node);
-              await this.providers.preflightSyncVideo?.(node, { mode,
-                requireProvider: !!requiredProviderId, syncBinding }, options.signal);
-              if (mode !== 'reference-to-video') continue;
-            }
-            try {
-              const referenceReview = options.referenceReviews?.get(node.id);
-              const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
-                options.signal, options.canAccessProject, referenceReview);
-              // Expand only after wired and locked references to the same sheet have been deduplicated.
-              if (context.mode === 'reference-to-video' && context.videoInputs && plannedSheets.size) {
-                context.videoInputs.referenceImages = context.videoInputs.referenceImages.flatMap(path => plannedSheets.get(path) ?? path);
-              }
-              if (requiredProviderId) context.requireProvider = true;
-              if (!stopOnError) {
-                await validateBindings(this.providers, [node], options.signal, new Map([[node.id, context]]), editSources, true);
-                continue;
-              }
-              validatedNodes.push(node);
-              validationContexts.set(node.id, { ...context, syncBinding });
-            } catch (error) {
-              if (!stopOnError) {
-                options.signal?.throwIfAborted();
-                if (isWorkspaceFatalError(error) || error instanceof CanvasRevisionConflictError) throw error;
-                // Only definitive reference failures justify dropping upstream work.
-                // Other errors still follow normal per-node execution and reporting.
-                if (error instanceof NodeValidationError && error.code?.startsWith('video_ref_')) {
-                  referenceErrors.set(node.id, error);
-                }
-                continue;
-              }
-              if (error instanceof NodeValidationError) {
-                const formatted = formatWorkflowValidationIssue(
-                  {
-                    code: error.code ?? 'text_missing_input',
-                    message: error.message,
-                    nodeId: node.id,
-                    nodeType: node.type,
-                  },
-                  node,
-                  totalNodes,
-                );
-                throw new NodeValidationError(formatted.message, error.code);
-              }
-              throw error;
-            }
-          }
-          for (const node of batch) planned.add(node.id);
-        }
-        if (validatedNodes.length) await validateBindings(this.providers, validatedNodes, options.signal, validationContexts, editSources, true);
+        referenceErrors = await preflightWorkflow({
+          levels, concurrency, totalNodes, stopOnError, initialCanvas, options, providers: this.providers, editSources,
+          predictImageRoutes: !!images, recovering,
+          prepare: (node, planned) => this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
+            options.signal, options.canAccessProject, options.referenceReviews?.get(node.id)),
+        });
       } catch (error) {
         if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
           this.tracker?.trackWorkflowRunFinished({
@@ -3999,30 +3919,9 @@ export class WorkflowExecutor {
     const videoReservations = media && new media.WorkflowReservations();
     try {
       const plannedNodes = levels.flat();
-      const allPlannedIds = new Set(plannedNodes.map(n => n.id));
-      const pruned = new Set<string>();
-      const blocked = new Set(referenceErrors.keys());
-      if (referenceErrors.size) {
-        // Mirror the runtime skip rule before deciding which inputs are still needed.
-        for (const node of plannedNodes) {
-          if (incoming.get(node.id)?.some(id => blocked.has(id)) && !recovering(node)) blocked.add(node.id);
-        }
-        const consumers = new Map<string, string[]>();
-        for (const { source, target } of dependencies.edges) {
-          if (!allPlannedIds.has(target)) continue;
-          const targets = consumers.get(source) ?? [];
-          targets.push(target);
-          consumers.set(source, targets);
-        }
-        // Walk backwards so shared ancestors survive whenever any consumer can run.
-        for (const node of plannedNodes.toReversed()) {
-          const targets = consumers.get(node.id);
-          if (!blocked.has(node.id) && targets?.every(id => blocked.has(id)) && !recovering(node)) {
-            pruned.add(node.id);
-            blocked.add(node.id);
-          }
-        }
-      }
+      const { allPlannedIds, pruned, blocked } = planWorkflowBranches(
+        plannedNodes, dependencies.edges, incoming, referenceErrors, recovering,
+      );
       const latestAtStart = media && videoReservations
         ? await media.reserveWorkflow(this.store, project, initialCanvas,
           plannedNodes.filter(n => !blocked.has(n.id)), videoReservations, imageReservations)

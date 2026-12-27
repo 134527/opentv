@@ -130,7 +130,7 @@ import {
 } from './local-video.ts';
 import { prepareLocalImageRequest, preflightLocalImageRequest } from './local-image-request.ts';
 import {
-  videoImageLimitError, clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
+  clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
   generateOpenDesignAudio, generateOpenDesignImage, generateOpenDesignText, generateOpenDesignVideo,
   validateOpenDesignSpeechVoice, recoverOpenDesignVideo,
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
@@ -3428,11 +3428,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (type === 'video' && (checkRefs || mixed || (rawModel && checkVideoSpecs) || (checkCompatible &&
             (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
           const { model, provider } = await resolveBinding().catch(error => videoBindingError(error, data, compatibleProviders));
-          if (checkRefs) await preflightVideoReferenceCount(provider, inputs.referenceImages.length);
-          if (workflowPreflight && checkRefs && provider.kind === 'opendesign-account') {
-            const issue = videoImageLimitError(model, inputs.referenceImages.length);
-            if (issue) throw new NodeValidationError(issue, 'video_ref_unsupported');
-          }
+          if (checkRefs) await preflightVideoReferenceCount(provider, inputs.referenceImages.length, workflowPreflight ? model : undefined);
           if (mixed || referenceProtocol(model.compatible?.protocol)) {
             const { preflightReferences } = await import('./reference-inputs.ts');
             await preflightReferences(model, provider, data, context, workflowPreflight, signal);

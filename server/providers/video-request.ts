@@ -7,7 +7,7 @@ import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type { VideoEditInputs } from '../workflows/execution-provider.ts';
 import type { explicitFrameIssue } from '../../shared/video-frames.ts';
-import type { BeforeVideoDispatch, VideoQueueStateEvent } from './opendesign.ts';
+import { videoImageLimitError, type BeforeVideoDispatch, type VideoQueueStateEvent } from './opendesign.ts';
 import type { VideoReceipt } from './media-recovery.ts';
 
 export interface VideoGenerationRequest {
@@ -69,7 +69,11 @@ export function shouldCheckVideoReferences(providers: ProviderConfig[], model: s
     providers.some(provider => provider.id === providerId && provider.kind === 'local-video' && provider.enabled);
 }
 
-export async function preflightVideoReferenceCount(provider: ProviderConfig, count: number) {
+export async function preflightVideoReferenceCount(provider: ProviderConfig, count: number, workflowModel?: ModelDescriptor) {
+  if (workflowModel && provider.kind === 'opendesign-account') {
+    const issue = videoImageLimitError(workflowModel, count);
+    if (issue) throw new NodeValidationError(issue, 'video_ref_unsupported');
+  }
   const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
   if (engine === 'comfyui' || engine === 'freevideo') {
     // Dispatch checks the graph it actually uses in case the file changes after preflight.

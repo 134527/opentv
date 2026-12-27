@@ -15,6 +15,18 @@ export interface VideoQueueStateEvent {
   reason?: 'slot_wait' | 'rate_limited_requeue' | 'accepted' | 'direct';
 }
 
+export interface OpenDesignVideoPayloadOptions {
+  modelId: string;
+  mode?: string;
+  prompt: string;
+  images?: Array<{ asset_id: string; role: string }>;
+  videos?: Array<{ asset_id: string; role: string }>;
+  duration?: number;
+  resolution?: string;
+  aspectRatio?: string;
+  generateAudio?: boolean;
+}
+
 export interface OpenDesignVideoOptions {
   beforeDispatch?: BeforeVideoDispatch;
   onDispatchRejected?: () => void;

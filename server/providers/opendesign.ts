@@ -3,7 +3,7 @@ import { confirmedMediaQuote, CREDITS_PER_USD } from '../../shared/media-estimat
 import { draftScope } from '../../shared/canvas-drafts.ts';
 import { currentGeneration, generationStep } from '../generation-tracking.ts';
 export type { BeforeVideoDispatch, VideoQueueStateEvent } from './opendesign-video-options.ts';
-import { buildRetryIdempotencyKey, dedupeOpenDesignVideoReferenceImages, videoSubmission, type OpenDesignVideoOptions } from './opendesign-video-options.ts';
+import { buildRetryIdempotencyKey, dedupeOpenDesignVideoReferenceImages, videoSubmission, type OpenDesignVideoOptions, type OpenDesignVideoPayloadOptions } from './opendesign-video-options.ts';
 import { amrHeaders } from './amr-request.ts';
 import { contentPolicyCategory, inputImageCode, inputImageMessage, isInputImageRejection } from '../../shared/content-policy.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
@@ -2931,7 +2931,7 @@ async function collectImage(imageTaskId: string, auth: VideoAuth, opts: import('
   };
 }
 
-export function videoImageLimitError(model: ModelDescriptor, count: number, modelId = model.id.replace(/^opendesign:/, '')) {
+export function videoImageLimitError(model: ModelDescriptor, count: number, modelId = stripProviderPrefix(model.id)) {
   const limit = model.capabilities?.maxInputImages;
   if (limit !== undefined && count > limit) {
     return `${model.displayName || modelId} 最多支持 ${limit} 张输入图片，请移除多余图片、关闭角色一致性参考或切换模型。`;
@@ -2965,17 +2965,7 @@ function checkVideoImages(
 }
 
 export function buildOpenDesignVideoPayload(
-  opts: {
-    modelId: string;
-    mode?: string;
-    prompt: string;
-    images?: Array<{ asset_id: string; role: string }>;
-    videos?: Array<{ asset_id: string; role: string }>;
-    duration?: number;
-    resolution?: string;
-    aspectRatio?: string;
-    generateAudio?: boolean;
-  },
+  opts: OpenDesignVideoPayloadOptions,
   modelDesc?: ModelDescriptor,
 ): Record<string, unknown> & { resolution?: string; duration?: number; images?: { role: string; asset_id: string }[] } {
   const caps = modelDesc?.capabilities;
