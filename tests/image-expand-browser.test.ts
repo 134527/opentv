@@ -37,7 +37,10 @@ const original = render(side, side, (x, y) => scenery((x + (wide - side) / 2) / 
 // Edit models redraw everything, so the answer is a little darker in the middle too.
 const answer = render(wide, side, (x, y) => scenery(x / wide, y / side).map(value => value * 0.94));
 
-for (const locale of ['zh-CN', 'en-US'] as const) test('expand a picture into a new node in ' + locale, async t => {
+for (const [locale, outputs] of [
+  ['zh-CN', [answer]],
+  ['en-US', [answer, original]],
+] as const) test('expand a picture into a new node in ' + locale, async t => {
   const { executablePath, screenshots } = browserTestConfig;
   if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
   const home = await mkdtemp(path.join(os.tmpdir(), 'expand-dialog-'));
@@ -58,7 +61,7 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('expand a picture into a 
     if (!String(url).endsWith('/images/edits')) return Response.json({ data: [{ id: model }] });
     assert.ok(init?.body instanceof FormData);
     edits.push(init.body);
-    return Response.json({ data: [{ b64_json: answer.toString('base64') }] });
+    return Response.json({ data: outputs.map(image => ({ b64_json: image.toString('base64') })) });
   });
   const { store } = studio;
   const { project, canvas } = await store.createProject({ name: 'Sunset' });
@@ -133,6 +136,11 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('expand a picture into a 
   assert.equal(edits[0].get('size'), '1280x720');
   const result = expanded?.data.outputAssets?.[0];
   assert.equal(expanded?.data.takeHistory?.at(-1)?.originalMissing, undefined);
+  if (outputs.length > 1) {
+    assert.equal(expanded?.data.outputAssets?.length, 2);
+    await page.waitForSelector('.otv-dock-body p[role=status]', { visible: true });
+    assert.match(await page.$eval('.otv-dock-body p[role=status]', el => el.textContent!), /#2/);
+  }
   const file = PNG.sync.read(await readFile(await store.resolveAssetAbsolutePath(project.id, result!.relativePath)));
   const before = PNG.sync.read(original);
   const pixel = (png: PNG, column: number) => [...png.data.subarray((300 * png.width + column) * 4, (300 * png.width + column) * 4 + 3)];

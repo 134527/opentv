@@ -4,6 +4,13 @@ export interface Rect { x: number; y: number; width: number; height: number }
 export interface Size { width: number; height: number }
 export type Edge = 'left' | 'right' | 'top' | 'bottom';
 
+export interface ExpandWarnings {
+  /** The preview (first output) lacks the original pixels. Older takes flagged the whole batch. */
+  originalMissing?: true;
+  /** One-based positions of expanded pictures kept as the model returned them. */
+  unrestoredOutputs?: number[];
+}
+
 /** Marks a node whose first input is an original picture padded with an empty border. */
 export interface ImageExpand {
   source: string;

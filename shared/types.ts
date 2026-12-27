@@ -20,7 +20,7 @@ import type {
   UiLocale,
   UiThemeMode,
 } from './ui-preferences.ts';
-
+import type { ExpandWarnings, ImageExpand } from './image-expand.ts';
 export * from './agent-types.ts';
 export * from './local-h3-types.ts';
 export type { NodeStylePresets };
@@ -131,7 +131,7 @@ export interface ConsistencyLock {
   stylePrompt?: string;
 }
 
-export interface NodeTake {
+export interface NodeTake extends ExpandWarnings {
   id: string;
   createdAt: string;
   modelId?: string;
@@ -153,7 +153,7 @@ export interface NodeTake {
   /** Only file-derived dimensions and durations are present on these outputs.
    * Older video outputs may instead contain the requested duration. */
   outputMetadataSource?: 'file';
-  upscaleNeedsReview?: true; /** An expanded picture kept as the model returned it. */ originalMissing?: true;
+  upscaleNeedsReview?: true;
   outputAssets?: AssetRef[];
 }
 
@@ -401,7 +401,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   };
   adaptFrameReview?: { key: string; frameId: string; status: 'clear' | 'hold' | 'unavailable'; correction?: string };
   inputAssets?: AssetRef[];
-  imageMask?: import('./image-mask.ts').ImageMask; imageExpand?: import('./image-expand.ts').ImageExpand;
+  imageMask?: import('./image-mask.ts').ImageMask; imageExpand?: ImageExpand;
   outputAssets?: AssetRef[];
   outputText?: string;
   lastJobId?: string;

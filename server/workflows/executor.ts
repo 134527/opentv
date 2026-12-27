@@ -82,7 +82,7 @@ import { getOpenDesignVideoQueue } from '../providers/opendesign-video-queue.ts'
 import { castVoices, compatibleVoice, speechVoices } from '../../shared/speech-voices.ts';
 import { emitEvent, type WorkflowOutcome } from '../events.ts';
 import { buildEditorSrt, ffmpegMedia, type MediaProbeResult } from '../media/ffmpeg.ts';
-import { missesOriginal, restoreExpanded, submittedExpand } from '../media/expand-image.ts';
+import { imageTakeOutputs, restoreExpanded, submittedExpand, unrestoredAssets } from '../media/expand-image.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
 import { type AudioModelSource, prepareAudioModelUpdate, reconcileAudioNodeModelUpdate } from '../projects/account-models.ts';
@@ -2342,7 +2342,7 @@ export class WorkflowExecutor {
       const currentNode = canvas.nodes.find((n) => n.id === nodeId)!;
 
       const updatePatch: Partial<CanvasNode['data']> = {};
-      const saveBatchTake = async (fields: Pick<NodeTake, 'originalMissing' | 'costUsd' | 'outputAssets' | 'aspectRatio' | 'durationSec' | 'mode' | 'outputMetadataSource'>) => {
+      const saveBatchTake = async (fields: Pick<NodeTake, 'originalMissing' | 'unrestoredOutputs' | 'costUsd' | 'outputAssets' | 'aspectRatio' | 'durationSec' | 'mode' | 'outputMetadataSource'>) => {
         const take: NodeTake = videoOrder ? { ...videoOrder.take, ...fields } : {
           id: batch?.takeId ?? `take-${randomUUID().slice(0, 6)}`, createdAt: new Date().toISOString(),
           modelId: usedModel, providerId: usedProviderId, prompt: combinedPrompt,
@@ -2369,7 +2369,7 @@ export class WorkflowExecutor {
       // Effective generation params resolved for the provider call, persisted on the take.
       let resolvedTakeAspectRatio: AspectRatio | undefined;
       let submittedVideoSpec: Partial<VideoSpec> | undefined;
-      let originalMissing: true | undefined;
+      let imageOutputs: ReturnType<typeof imageTakeOutputs> | undefined;
       let resolvedTakeResolution = effectiveNode.data.resolution;
       let resolvedTakeDurationSec: number | undefined;
 
@@ -2542,7 +2542,7 @@ export class WorkflowExecutor {
         let totalImageCost = 0;
         let hasProviderCost = false;
         let anyResultOutputs = savedRefs.length;
-        originalMissing = missesOriginal(currentNode, savedRefs);
+        const missing = unrestoredAssets(currentNode, savedRefs);
 
         for (let batchIdx = batch?.start ?? 0; batchIdx < batchCount; batchIdx++) {
           priorDispatch ||= dispatched;
@@ -2603,7 +2603,6 @@ export class WorkflowExecutor {
           trace.move('save');
           const batchRefs: AssetRef[] = [];
           const expanded = await restoreExpanded(res.outputs, validationContext.expandInput, controller.signal);
-          originalMissing ||= expanded.missed;
           for (const [i, out] of expanded.images.entries()) {
             const ext = extFromMime(out.mimeType, '.png');
             const saved = await this.store.saveAssetBuffer(project.id, {
@@ -2621,6 +2620,7 @@ export class WorkflowExecutor {
               source: 'generated',
             });
             const ref = toAssetRef(saved);
+            if (expanded.missed.includes(i)) missing.set(ref.id, 'image');
             savedRefs.push(ref);
             batchRefs.push(ref);
             emitEvent({
@@ -2636,13 +2636,13 @@ export class WorkflowExecutor {
               ...(aspectRatio !== undefined ? { aspectRatio } : {}),
               costUsd: res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { count: batchRefs.length }) : 0),
               // Cancellation bypasses the final take below. Keep the same complete selection on the canvas.
-              outputAssets: batch && batchIdx === batchCount - 1 ? savedRefs : batchRefs,
-              originalMissing: batch && batchIdx === batchCount - 1 ? originalMissing : expanded.missed,
+              ...imageTakeOutputs(batch && batchIdx === batchCount - 1 ? savedRefs : batchRefs, missing),
             });
             batch?.committed(canvas);
           }
         }
         updatePatch.outputAssets = savedRefs;
+        imageOutputs = imageTakeOutputs(savedRefs, missing);
       } else if (effectiveNode.type === 'video') {
         const videoReview = upscale && 'kind' in upscale ? upscale : undefined;
         const isLipsync = videoMode === 'lipsync';
@@ -3110,7 +3110,6 @@ export class WorkflowExecutor {
         effectiveNode.type === 'editor';
       const take: NodeTake = {
         ...(videoOrder?.take.upscaleNeedsReview && { upscaleNeedsReview: true as const }),
-        ...(originalMissing && { originalMissing }),
         id: batch?.takeId ?? videoOrder?.take.id ?? `take-${randomUUID().slice(0, 6)}`,
         createdAt: new Date().toISOString(),
         modelId: usedModel,
@@ -3140,9 +3139,7 @@ export class WorkflowExecutor {
         ...(updatePatch.outputText !== undefined
           ? { textContent: updatePatch.outputText }
           : {}),
-        ...(updatePatch.outputAssets
-          ? { outputAssets: updatePatch.outputAssets }
-          : {}),
+        ...(imageOutputs ?? (updatePatch.outputAssets ? { outputAssets: updatePatch.outputAssets } : {})),
       };
       const appendTake = await prepareTakeHistory(this.store, project.id, take, videoOrder ? latestNode : currentNode,
         pending ? pending.inputFingerprint : reviewInputs ? reviewFingerprint(reviewInputs, submittedVideoSpec) : undefined, options.canAccessProject);

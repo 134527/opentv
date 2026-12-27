@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 import { PNG } from 'pngjs';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
-import { mediaOwner } from '../server/workflows/media-retry.ts';
+import { mediaOwner, mediaRetry } from '../server/workflows/media-retry.ts';
 import { captureRunInputs, fingerprint } from '../server/workflows/run-review.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
@@ -89,3 +89,41 @@ test('a recovered order is restored with the frame it was submitted with', async
   assert.equal((await read()).takeHistory?.[0].originalMissing, undefined);
   assert.equal(await width(0), 200);
 });
+
+for (const [name, answers, missing] of [
+  ['matching first', [matching, reshaped], [2]],
+  ['reshaped first', [reshaped, matching], [1]],
+  ['both restored', [matching, matching], []],
+  ['neither restored', [reshaped, reshaped], [1, 2]],
+  ['retry after a reshaped result', [reshaped, new Error('offline'), matching], [1]],
+  ['retry after a restored result', [matching, new Error('offline'), reshaped], [2]],
+] as const) {
+  test('expand batch reports only unrestored pictures: ' + name, async t => {
+    const { store, project, args, executor, read } = await setup(t, [...answers], 2);
+    if (answers.length === 3) {
+      await assert.rejects(executor.runNode(...args));
+      const retry = await mediaRetry(store, ...args, mediaOwner);
+      assert.equal(retry?.view.state, 'lookup');
+      await executor.runNode(...args, { mediaChoice: { action: 'recover', version: retry.view.version } });
+    } else {
+      await executor.runNode(...args);
+    }
+    const { outputAssets, takeHistory } = await read();
+    assert.equal(outputAssets?.length, 2);
+    const take = takeHistory!.at(-1)!;
+    assert.deepEqual(take.outputAssets, outputAssets);
+    assert.equal(take.originalMissing, missing[0] === 1 ? true : undefined);
+    assert.deepEqual(take.unrestoredOutputs, missing.length ? missing : undefined);
+    for (const [index, asset] of outputAssets!.entries()) {
+      const bytes = await readFile(await store.resolveAssetAbsolutePath(project.id, asset.relativePath));
+      if (missing.some(position => position === index + 1)) {
+        assert.deepEqual(bytes, reshaped);
+      } else {
+        const image = PNG.sync.read(bytes);
+        assert.equal(image.width, 200);
+        const center = (60 * image.width + 100) * 4;
+        assert.deepEqual([...image.data.subarray(center, center + 4)], [20, 60, 220, 255]);
+      }
+    }
+  });
+}

@@ -47,8 +47,13 @@ export function DockImageMask({ node, model, busy, setBusy }: {
   const mask = node.data.imageMask;
   const destination = normalizeImageMode(node.data.mode) === 'image-to-image' && node.data.model === model?.id
     ? maskDestination(provider, model) : undefined;
-  const reshaped = activeVisualTake(node.data)?.originalMissing &&
-    <p className="otv-muted" role="status">{expandCopy.unrestored}</p>;
+  const take = activeVisualTake(node.data);
+  const numbers = take?.unrestoredOutputs?.map(n => '#' + n).join(', ');
+  const reshaped = (take?.originalMissing || numbers) && (
+    <p className="otv-muted" role="status">
+      {(take?.outputAssets?.length ?? 0) > 1 ? expandCopy.unrestoredBatch(numbers) : expandCopy.unrestored}
+    </p>
+  );
   if (!projectId || !canvas || (!destination && !mask)) return reshaped || null;
   const images = collectConsumedNodeMediaRefs(canvas, node, { entities, editImagesOnly: true });
   const first = images[0];

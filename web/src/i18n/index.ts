@@ -95,6 +95,7 @@ const ja = { ...en, creationFailure: creationFailure['ja-JP'], missingVideoNodes
     noModel: '画像編集に対応するモデルがありません。設定で追加してください。',
     run: '拡張する', suffix: '拡張', failed: '画像を準備できませんでした。もう一度お試しください。',
     unrestored: '元の画像を戻せなかったため、モデルが返した画像をそのまま表示しています。',
+    unrestoredBatch: (numbers?: string) => `${numbers || '一部の画像'} では元の画像を復元できなかったため、モデルの出力をそのまま保存しました。`,
     instruction: en.imageExpand.instruction,
   },
   imageMask: {
@@ -181,6 +182,7 @@ const ko = { ...en, creationFailure: creationFailure['ko-KR'], missingVideoNodes
     noModel: '이미지 편집을 지원하는 모델이 없습니다. 설정에서 추가하세요.',
     run: '확장하기', suffix: '확장', failed: '이미지를 준비하지 못했습니다. 다시 시도하세요.',
     unrestored: '원본 픽셀을 되돌리지 못해 모델이 반환한 이미지를 그대로 표시합니다.',
+    unrestoredBatch: (numbers?: string) => `${numbers || '일부 이미지'}에서 원본 픽셀을 복원할 수 없어 모델이 반환한 이미지를 그대로 저장했습니다.`,
     instruction: en.imageExpand.instruction,
   },
   imageMask: {

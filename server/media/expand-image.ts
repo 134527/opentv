@@ -93,9 +93,9 @@ export async function restoreOriginal(output: Buffer, paddedPath: string, expand
 /** The model was already paid for, so a picture that cannot be restored is kept as it came back. */
 export async function restoreExpanded<T extends { buffer: Buffer; mimeType?: string; filename?: string }>(
   images: T[], input: ImageEditInputs['expandInput'], signal?: AbortSignal,
-): Promise<{ images: T[]; missed?: true }> {
-  if (!input) return { images };
-  let missed: true | undefined;
+): Promise<{ images: T[]; missed: number[] }> {
+  const missed: number[] = [];
+  if (!input) return { images, missed };
   const restored: T[] = [];
   for (const image of images) {
     const buffer = await restoreOriginal(image.buffer, input.path, input.expand, signal).catch((error: unknown) => {
@@ -104,7 +104,7 @@ export async function restoreExpanded<T extends { buffer: Buffer; mimeType?: str
       if (!signal?.aborted) console.warn(`Could not place the original picture back (code ${code}).`);
       return undefined;
     });
-    if (!buffer) missed = true;
+    if (!buffer) missed.push(restored.length);
     restored.push(buffer ? { ...image, buffer, mimeType: 'image/png', filename: undefined } : image);
   }
   return { images: restored, missed };
@@ -118,8 +118,28 @@ export async function submittedExpand(store: ProjectStore, projectId: string, ex
   return { path: file, expand };
 }
 
-/** Whether earlier results that a continued batch keeps already lack the original pixels. */
-export function missesOriginal(node: CanvasNode, kept: AssetRef[]) {
-  return node.data.takeHistory?.some(take => take.originalMissing &&
-    take.outputAssets?.some(asset => kept.some(({ id }) => id === asset.id))) || undefined;
+/** A continued batch can retain only some outputs of a previous take. */
+export function unrestoredAssets(node: CanvasNode, kept: AssetRef[]) {
+  const missing = new Map<string, 'image' | 'batch'>();
+  if (!kept.length) return missing;
+  for (const take of node.data.takeHistory ?? []) {
+    const outputs = take.outputAssets ?? [];
+    for (const [i, asset] of outputs.entries()) {
+      if (!kept.some(ref => ref.id === asset.id)) continue;
+      if (take.unrestoredOutputs?.includes(i + 1)) missing.set(asset.id, 'image');
+      else if (take.originalMissing && !take.unrestoredOutputs && !missing.has(asset.id)) {
+        missing.set(asset.id, outputs.length === 1 ? 'image' : 'batch');
+      }
+    }
+  }
+  return missing;
+}
+
+export function imageTakeOutputs(outputAssets: AssetRef[], missing: Map<string, 'image' | 'batch'>) {
+  // Older batches have no positions. Keep their warning without guessing which image failed.
+  if (outputAssets.some(asset => missing.get(asset.id) === 'batch')) return { outputAssets, originalMissing: true as const };
+  const unrestoredOutputs = outputAssets.flatMap((asset, i) => missing.has(asset.id) ? [i + 1] : []);
+  return unrestoredOutputs.length
+    ? { outputAssets, unrestoredOutputs, originalMissing: unrestoredOutputs[0] === 1 ? true as const : undefined }
+    : { outputAssets };
 }
