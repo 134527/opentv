@@ -3,8 +3,20 @@ import { deflateSync } from 'node:zlib';
 export function localImageErrorPages() {
   const html = '<html>private-detail</html>';
   const terminated = Buffer.from('\ufeff' + html + '\0', 'utf16le');
-  const commented = Buffer.from('\ufeff<!--' + 'x'.repeat(260) + '-->' + html, 'utf16le');
+  const commented = Buffer.from('\ufeff<!--' + 'x'.repeat(501) + '-->' + html, 'utf16le');
+  const fragments = [
+    '<meta charset="utf-8"><title>Service Unavailable</title>',
+    '<p>Service Unavailable</p>',
+    '<div class="error">Service Unavailable</div>',
+    '<center><h1>502 Bad Gateway</h1></center>',
+  ];
   return [
+    ...fragments.flatMap(fragment => {
+      const le = Buffer.from('\ufeff' + fragment, 'utf16le');
+      return [le, Buffer.from(le).swap16(), Buffer.from(fragment)];
+    }),
+    Buffer.from('\x1b[31m' + html + '\x1b[0m\0'),
+    Buffer.from('\x9b31m' + html + '\x9b0m', 'latin1'),
     Buffer.from('\x1b[38:2::255:0:0m' + html + '\x1b[0m'),
     Buffer.from('\x1b[38:5:196m' + html + '\x1b[0m'),
     terminated, Buffer.from(terminated).swap16(),

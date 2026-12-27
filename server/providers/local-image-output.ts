@@ -9,10 +9,17 @@ export function invalidLocalImage(buffer: Buffer) {
   // Check the prefix without requiring a specific codec or rejecting SVG markup.
   const bom = buffer.length >= 2 ? buffer.readUInt16BE(0) : 0;
   const utf16 = bom === 0xfffe || bom === 0xfeff;
-  const prefix = utf16
-    ? new TextDecoder(bom === 0xfffe ? 'utf-16le' : 'utf-16be').decode(buffer.subarray(0, 2 + 512 * 2))
-    : buffer.toString('utf8', 0, 512);
-  if (!utf16 && prefix.includes('\0')) return false;
+  // Leave room for leading proxy comments while bounding the work per frame.
+  const bytes = buffer.subarray(0, utf16 ? 2 + 4096 * 2 : 512);
+  let prefix = utf16
+    ? new TextDecoder(bom === 0xfffe ? 'utf-16le' : 'utf-16be').decode(bytes)
+    : bytes.toString('utf8');
+  if (!utf16) {
+    // Embedded NULs suggest binary data, but text can end in a NUL terminator.
+    if (/\0[^\0]/.test(prefix)) return false;
+    // A raw eight-bit CSI byte is invalid UTF-8.
+    if (prefix.includes('\ufffd') && bytes.includes(0x9b)) prefix = bytes.toString('latin1');
+  }
   // Node's VT stripper can leave part of a colon-separated SGR color behind.
   const plain = prefix.replace(/(?:\x1b\[|\x9b)[\d:;]*m/g, '');
   let content = stripVTControlCharacters(plain).trimStart().replace(/^<\?xml[^>]*>\s*/i, '');
@@ -21,7 +28,7 @@ export function invalidLocalImage(buffer: Buffer) {
     if (end < 0) break;
     content = content.slice(end + 3).trimStart();
   }
-  return /^(?:\{|\[|<!doctype\s+html\b|<(?:html|head|body|title|h[1-6]|error)\b)/i.test(content);
+  return /^(?:\{|\[|<!doctype\s+html\b|<(?:html|head|body|title|meta|p|div|center|h[1-6]|error)\b)/i.test(content);
 }
 
 function invalidOutput() {

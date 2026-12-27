@@ -50,7 +50,7 @@ for (const engine of ['sglang', 'tela'] as const) {
     const expectInvalidBatch = async () => {
       await assert.rejects(run(), error => {
         assert.ok(error instanceof Error);
-        assert.doesNotMatch(error.message, /private-detail/);
+        assert.doesNotMatch(error.message, /private-detail|Service Unavailable|Bad Gateway/);
         assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'output');
         return 'code' in error && error.code === 'LOCAL_OUTPUT_INVALID';
       });

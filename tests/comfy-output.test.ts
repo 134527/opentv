@@ -246,7 +246,7 @@ for (const [engine, type, slot] of [
       files[slot][1] = body;
       await assert.rejects(run(), error => {
         assert.ok(error instanceof Error);
-        assert.doesNotMatch(error.message, /private-detail/);
+        assert.doesNotMatch(error.message, /private-detail|Service Unavailable|Bad Gateway/);
         return 'code' in error && error.code === 'LOCAL_OUTPUT_INVALID';
       });
       assert.deepEqual(await saved(), previous);
@@ -262,6 +262,16 @@ for (const [engine, type, slot] of [
 }
 
 for (const engine of ['comfyui', 'freevideo']) {
+  it(engine + ' selects a usable preview when the saved image is an error page', async t => {
+    const output: Candidate = ['failed.png', png, 'image/png', 200, 'output'];
+    const options = await workflow(t, [output, ['preview.png', png, 'image/png', 200, 'temp']]);
+    for (const page of localImageErrorPages()) {
+      output[1] = page;
+      const result = await generateLocalImage({ ...options, notes: 'engine=' + engine, model: 'local/minimax-h3-image' });
+      assert.deepEqual(result.outputs.map(o => o.buffer), [png]);
+    }
+  });
+
   for (const extra of [
     ['metadata.json', Buffer.from('{"seed":42}'), 'application/json'],
     ['caption.TXT', Buffer.alloc(0), 'text/plain', 404],
