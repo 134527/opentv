@@ -19,7 +19,7 @@ export function isWorkspaceFatalError(error: unknown): boolean {
 
 export async function preflightWorkflow({
   levels, concurrency, totalNodes, stopOnError, initialCanvas, options, providers, editSources,
-  predictImageRoutes, recovering, prepare, lockedImages,
+  recovering, prepare, lockedImages,
 }: {
   levels: CanvasNode[][];
   concurrency: number;
@@ -30,7 +30,6 @@ export async function preflightWorkflow({
   options: RunWorkflowOptions;
   providers: ProviderGatewayLike;
   editSources: Map<string, Blob>;
-  predictImageRoutes: boolean;
   recovering: (node: CanvasNode) => boolean;
   prepare: (node: CanvasNode, planned: ReadonlySet<string>) => Promise<{ context: NodeModelValidationContext }>;
 }) {
@@ -45,30 +44,12 @@ export async function preflightWorkflow({
   for (const batch of batches) {
     for (const original of batch) {
       const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
-      if (requested.type === 'image' && generationCount(requested) > 1 && !recovering(original)) {
+      if (recovering(original)) continue;
+      if (requested.type === 'image' && generationCount(requested) > 1) {
         const path = `__planned_image__:${requested.id}`;
         plannedSheets.set(path, Array.from({ length: generationCount(requested) }, (_, i) => `${path}:${i}`));
       }
-      if (!stopOnError && requested.type !== 'video') {
-        // Later image batches can read fresh locked outputs without a wire.
-        // Count these consumers for pruning only, since the references are optional.
-        if (requested.type === 'image' && lockedImages.length && !recovering(original) &&
-            normalizeImageMode(requested.data.mode, requested.data.model) !== 'upscale') {
-          for (const { id } of lockedImages) {
-            if (planned.has(id)) consistencyEdges.push({ source: id, target: requested.id });
-          }
-        }
-        if (predictImageRoutes && requested.type === 'image') {
-          // Only predict the route. Input validation still belongs to this node, not its siblings.
-          const incoming = getOrderedIncomingEntries(initialCanvas, requested.id);
-          validationContexts.set(requested.id, {
-            mode: requested.data.mode || normalizeImageMode(requested.data.mode, requested.data.model),
-            hasReferenceImages: canvasMediaInputs(requested, incoming, planned).imageEntries.length > 0,
-          });
-        }
-        continue;
-      }
-      if (recovering(original)) continue;
+      if (!stopOnError && requested.type !== 'video') continue;
       const { node, requiredProviderId } = bindExecutionProvider(requested, options);
       const syncBinding = options.expectedVideoSpecs?.[node.id]?.syncBinding;
       if (!stopOnError) {
@@ -120,7 +101,77 @@ export async function preflightWorkflow({
     for (const node of batch) planned.add(node.id);
   }
   if (validatedNodes.length) await validateBindings(providers, validatedNodes, options.signal, validationContexts, editSources, true);
+  // Only probe optional routes if pruning could remove a locked input.
+  if (referenceErrors.size && lockedImages.length) {
+    planned.clear();
+    for (const batch of batches) {
+      const sources = lockedImages.filter(image => planned.has(image.id));
+      if (sources.length) {
+        for (const original of batch) {
+          if ((original.type !== 'image' && original.type !== 'video') || recovering(original)) continue;
+          const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
+          if (!await usesLockedImages(requested, initialCanvas, planned, providers, options)) continue;
+          for (const { id } of sources) consistencyEdges.push({ source: id, target: requested.id });
+        }
+      }
+      for (const node of batch) planned.add(node.id);
+    }
+  }
   return { referenceErrors, consistencyEdges };
+}
+
+async function usesLockedImages(requested: CanvasNode, canvas: CanvasDocument, planned: ReadonlySet<string>,
+  providers: ProviderGatewayLike, options: RunWorkflowOptions) {
+  const incoming = getOrderedIncomingEntries(canvas, requested.id);
+  const { imageEntries, directVideoCount } = canvasMediaInputs(requested, incoming, planned);
+  const hasReferenceImages = imageEntries.length > 0;
+  try {
+    const { node, requiredProviderId } = bindExecutionProvider(requested, options);
+    if (node.type === 'video') {
+      const implicit = !node.data.mode?.trim() ? await providers.implicitVideoModel?.(node, canvas, planned) : undefined;
+      const mode = resolveCanvasVideoMode(canvas, node, hasReferenceImages, implicit, directVideoCount > 0);
+      return mode === 'image-to-video' || mode === 'reference-to-video' || mode === 'video-to-video';
+    }
+    const mode = normalizeImageMode(node.data.mode, node.data.model);
+    if (mode === 'upscale') return false;
+    return await providers.acceptsConsistencyImages?.(node, options.signal, {
+      mode: node.data.mode || mode, hasReferenceImages, requireProvider: !!requiredProviderId,
+    }) ?? true;
+  } catch {
+    // Leave unresolved routes to per-node validation and keep their inputs.
+    options.signal?.throwIfAborted();
+    return true;
+  }
+}
+
+// A pruned sibling frees a worker before its batch's locked images are ready.
+// Keep the original batch boundary only where a surviving consumer needs it.
+export function executionLevels(levels: CanvasNode[][], concurrency: number,
+  edges: Pick<CanvasEdge, 'source' | 'target'>[], blocked: ReadonlySet<string>) {
+  if (!blocked.size || !edges.length) return levels;
+  const sources = new Map<string, string[]>();
+  for (const { source, target } of edges) {
+    if (blocked.has(source) || blocked.has(target)) continue;
+    const ids = sources.get(target) ?? [];
+    ids.push(source);
+    sources.set(target, ids);
+  }
+  return levels.flatMap(level => {
+    const groups: CanvasNode[][] = [];
+    const pending = new Set<string>();
+    let start = 0;
+    for (let i = 0; i < level.length; i += concurrency) {
+      const batch = level.slice(i, i + concurrency);
+      if (batch.some(node => sources.get(node.id)?.some(id => pending.has(id)))) {
+        groups.push(level.slice(start, i));
+        start = i;
+        pending.clear();
+      }
+      for (const node of batch) pending.add(node.id);
+    }
+    groups.push(level.slice(start));
+    return groups;
+  });
 }
 
 export function planWorkflowBranches(

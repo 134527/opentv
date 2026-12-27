@@ -11,17 +11,25 @@ import { createCatalogFixture } from './opendesign-catalog-fixture.ts';
 test('workflow checks planned character sheets against the video reference limit', async t => {
   const { home, providers, state, signIn } = await createCatalogFixture(t);
   state.mediaModels.find(row => row.model === 'magi-2')!.capabilities!.max_input_images = 2;
+  const seedance = 'doubao-seedance-2-5-260628';
+  state.mediaModels.push({ model: seedance, kind: 'video', enabled: true, capabilities: {
+    max_input_images: 9, durations: { values: [5], default: 5 }, resolutions: { values: ['720p'], default: '720p' },
+  } }, { model: 'picture', kind: 'image', enabled: true, capabilities: { edits: false } },
+  { model: 'editable', kind: 'image', enabled: true, capabilities: { edits: true } });
   await signIn();
   const store = new ProjectStore(path.join(home, 'projects'));
   const adapter = createWorkflowProviderAdapter(providers);
   for (const scenario of ['independent', 'shared', 'locked', 'locked fresh', 'locked existing', 'locked exclusive',
-    'downstream', 'supported', 'stop']) {
+    'downstream', 'supported', 'stop', 'locked failed', 'locked text only', 'locked conflict',
+    ...['pool 2', 'pool 3', 'seedance', 'implicit seedance'].flatMap(name => ['locked ' + name, 'locked ' + name + ' existing'])]) {
     await t.test(scenario, async () => {
       const { project, canvas } = await store.createProject({ name: scenario });
-      const count = scenario === 'supported' ? 2 : 4;
+      const framed = scenario.includes('seedance') || scenario === 'locked conflict';
+      const count = scenario === 'supported' ? 2 : framed ? 3 : 4;
+      const concurrency = scenario.includes('pool 3') ? 3 : scenario.includes('pool 2') || scenario === 'locked failed' ? 2 : 1;
       const shared = scenario === 'shared';
       const downstream = scenario === 'downstream';
-      const implicit = scenario === 'locked fresh' || scenario === 'locked existing';
+      const implicit = scenario === 'locked fresh' || scenario === 'locked existing' || scenario.includes('pool');
       const exclusive = scenario === 'locked exclusive';
       const locked = scenario.startsWith('locked');
       if (locked) await store.updateProject(project.id, {
@@ -32,12 +40,26 @@ test('workflow checks planned character sheets against the video reference limit
         data: { nodeType: 'image', label: id, prompt: id, status: 'idle', batchCount },
       });
       const sources = [image('sheet', count)];
-      if (scenario === 'locked existing') {
+      if (scenario.endsWith('existing')) {
         sources[0].data.outputAssets = [await store.saveAssetBuffer(project.id, {
           filename: 'old.png', kind: 'image', buffer: makeValidPng(99),
         })];
       }
-      if (scenario !== 'locked') sources.push(image('other'));
+      const unused = Array.from({ length: concurrency - 1 }, (_, i) => image('unused' + i));
+      sources.unshift(...unused);
+      const other = image('other');
+      if (implicit || scenario === 'locked failed') other.data.model = 'opendesign:editable';
+      if (scenario === 'locked text only') other.data.model = 'opendesign:picture';
+      const frame = makeValidPng(77);
+      if (framed) {
+        other.type = other.data.nodeType = 'video';
+        other.data.model = 'opendesign:' + (scenario === 'locked conflict' ? 'magi-2' : seedance);
+        if (!scenario.includes('implicit')) other.data.mode = 'image-to-video';
+        other.data.inputAssets = [await store.saveAssetBuffer(project.id, {
+          filename: 'frame.png', kind: 'image', buffer: frame,
+        })];
+      }
+      if (scenario !== 'locked') sources.push(other);
       if (downstream) sources.push(image('extra'), image('final'));
       await store.updateCanvas(project.id, canvas.id, {
         consistencyLock: { locked, characterIds: locked ? ['actor'] : [] },
@@ -47,15 +69,18 @@ test('workflow checks planned character sheets against the video reference limit
             mode: 'reference-to-video', prompt: 'walk' },
         }],
         edges: scenario === 'locked' ? [] : [{ id: 'refs', source: 'sheet', target: 'video' },
+          ...unused.map(({ id }) => ({ id, source: id, target: 'video' })),
           ...(exclusive ? [{ id: 'other-ref', source: 'other', target: 'video' }] : []),
           ...(downstream ? [{ id: 'clip', source: 'video', target: 'final' },
             { id: 'extra', source: 'extra', target: 'final' }] : []),
           ...(shared ? [{ id: 'reuse', source: 'sheet', target: 'other' }] : [])],
       });
+      const freshImages: Buffer[] = [];
       const calls: string[] = [];
       let references: readonly string[] | undefined;
       state.videoTasks.length = 0;
       const executor = new WorkflowExecutor(store, {
+        acceptsConsistencyImages: adapter.acceptsConsistencyImages,
         generateVideo: adapter.generateVideo,
         generateText: adapter.generateText,
         generateAudio: adapter.generateAudio,
@@ -65,11 +90,14 @@ test('workflow checks planned character sheets against the video reference limit
           calls.push(prompt);
           if (prompt === 'other') references = consistencyImagePaths;
           if (shared && prompt === 'other') assert.equal(imagePaths?.length, count);
-          return { model: 'mock', outputs: [{ buffer: makeValidPng(calls.length), mimeType: 'image/png' }] };
+          if (prompt === 'sheet' && scenario === 'locked failed') throw new Error('sheet failed');
+          const buffer = makeValidPng(calls.length);
+          if (prompt === 'sheet') freshImages.push(buffer);
+          return { model: 'mock', outputs: [{ buffer, mimeType: 'image/png' }] };
         },
       });
       const run = executor.runWorkflow(project.id, canvas.id, {
-        all: true, stopOnError: scenario === 'stop', concurrency: locked ? 1 : undefined,
+        all: true, stopOnError: scenario === 'stop', concurrency: locked ? concurrency : undefined,
       });
       if (scenario === 'stop') {
         await assert.rejects(run, /最多支持 2 张/);
@@ -78,6 +106,23 @@ test('workflow checks planned character sheets against the video reference limit
       }
       const result = await run;
       const data = (id: string) => result.canvas.nodes.find(node => node.id === id)!.data;
+      assert.ok(!calls.some(prompt => prompt.startsWith('unused')));
+      if (framed || scenario === 'locked failed' || scenario === 'locked text only') {
+        assert.match(data('video').errorMessage ?? '', /最多支持 2 张/);
+        if (scenario === 'locked conflict') {
+          assert.match(result.job.error ?? '', /other.*首帧或尾帧与参考图混用/);
+          assert.equal(state.videoTasks.length, 0);
+          return;
+        }
+        assert.equal(data('other').status, 'completed', result.job.error);
+        if (scenario === 'locked failed') return assert.equal(data('sheet').status, 'error');
+        if (scenario === 'locked text only') return assert.deepEqual(calls, ['other']);
+        assert.equal(state.videoTasks.length, 1);
+        assert.deepEqual(state.videoTasks[0].images?.map(i => i.role), ['first_frame', 'reference', 'reference', 'reference']);
+        assert.deepEqual(state.videoTasks[0].images?.map(i => state.uploads.get(i.asset_id)),
+          [frame, ...freshImages].map(buffer => buffer.toString('base64')));
+        return;
+      }
       if (!locked || implicit) assert.equal(data('other').status, 'completed', result.job.error);
       if (exclusive) assert.deepEqual(calls, []);
       if (implicit) {

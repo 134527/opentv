@@ -3,6 +3,7 @@ import { runwayModel, runwayVideoModel, runwayProviderId, runwayUrl, usesRunway 
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
 import { assertVideoReferenceCount, preflightVideoReferenceCount, shouldCheckVideoReferences, validateVideoRequest, type VideoGenerationRequest } from './video-request.ts';
 export type { VideoGenerationRequest } from './video-request.ts';
+import { imageRouteChecks } from './image-references.ts';
 import type { NodeModelValidationContext, WorkflowVideoInput } from '../workflows/execution-provider.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
@@ -3285,11 +3286,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
   };
   return {
     checksDispatch: true,
-    async isAccountImage({ data }: CanvasNode, signal?: AbortSignal, context?: NodeModelValidationContext) {
-      const binding = await service.resolveModel(data.model?.trim() || undefined, 'image', data.providerId, signal,
-        { mode: context?.mode ?? data.mode, hasReferenceImages: context?.hasReferenceImages ?? false });
-      return binding.provider.kind === 'opendesign-account';
-    },
+    ...imageRouteChecks(service),
     preflightSyncVideo: preflightSyncVideo.bind(null, service),
     implicitVideoModel: implicitVideoModel.bind(null, service, buildUnavailableModelError),
     usesCompatibleVideo: (node: CanvasNode) => usesCompatibleVideo(service, node),

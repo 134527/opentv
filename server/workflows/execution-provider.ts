@@ -168,6 +168,7 @@ export async function validateBindings(gateway: ProviderGatewayLike, nodes: Canv
 export interface GenerationGateway {
   /** Adapters with asynchronous discovery check again immediately before submission. */
   checksDispatch?: boolean;
+  acceptsConsistencyImages?(node: CanvasNode, signal: AbortSignal | undefined, context: NodeModelValidationContext): Promise<boolean>;
   isAccountImage?(node: CanvasNode, signal?: AbortSignal, context?: NodeModelValidationContext): Promise<boolean>;
   withWorkflowAccount?<T>(run: () => Promise<T>): Promise<T>;
   reviewFrames?: FrameReviewer;

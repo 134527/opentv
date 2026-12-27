@@ -71,7 +71,7 @@ import type {
   WorkflowJob,
   VideoOrder,
 } from '../../shared/types.ts';
-import { generationCount, isWorkspaceFatalError, planWorkflowBranches, preflightWorkflow } from './workflow-preflight.ts';
+import { executionLevels, generationCount, isWorkspaceFatalError, planWorkflowBranches, preflightWorkflow } from './workflow-preflight.ts';
 import { LinkError } from '../providers/link.ts';
 import {
   OpenDesignMediaError,
@@ -3828,7 +3828,7 @@ export class WorkflowExecutor {
         ({ referenceErrors, consistencyEdges } = await preflightWorkflow({
           lockedImages: lockedReferenceImages(initialCanvas, project.entities),
           levels, concurrency, totalNodes, stopOnError, initialCanvas, options, providers: this.providers, editSources,
-          predictImageRoutes: !!images, recovering,
+          recovering,
           prepare: (node, planned) => this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
             options.signal, options.canAccessProject, options.referenceReviews?.get(node.id)),
         }));
@@ -3934,7 +3934,7 @@ export class WorkflowExecutor {
         await this.setNodesTransientStatus(project.id, initialCanvas.id, staleErrorClearMap, revision, jobId);
       }
 
-      for (const level of levels) {
+      for (const level of executionLevels(levels, concurrency, consistencyEdges, blocked)) {
         if (level.some(node => node.type === 'video')) orderProject = await this.store.getProject(projectId);
         if (this.cancelledJobs.has(jobId) || signal.aborted) {
           throw new Error('工作流已取消');
