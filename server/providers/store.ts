@@ -3428,7 +3428,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (type === 'video' && (checkRefs || mixed || (rawModel && checkVideoSpecs) || (checkCompatible &&
             (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
           const { model, provider } = await resolveBinding().catch(error => videoBindingError(error, data, compatibleProviders));
-          if (checkRefs) await preflightVideoReferenceCount(provider, inputs.referenceImages.length);
+          if (checkRefs) await preflightVideoReferenceCount(model, provider, data, inputs.referenceImages.length);
           if (mixed || referenceProtocol(model.compatible?.protocol)) {
             const { preflightReferences } = await import('./reference-inputs.ts');
             await preflightReferences(model, provider, data, context, workflowPreflight, signal);
