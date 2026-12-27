@@ -43,9 +43,8 @@ import { applyImageScenarioToPrompt } from '../../shared/image-scenarios.ts';
 import {
   applyNodeOverrides,
   audioGenerationPrompt,
-  canvasMediaInputs, connectedImageAssets, getOrderedIncomingEntries,
+  connectedImageAssets,
   explicitFrameIssue,
-  formatWorkflowValidationIssue,
   isWorkflowSource,
   referenceRoleConflict, lipsyncInputConflict,
   NodeValidationError,
@@ -89,35 +88,7 @@ import { type AudioModelSource, prepareAudioModelUpdate, reconcileAudioNodeModel
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import type { TrackingCaller, TrackingRunScope } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
-
-function mediaBatchCount(node: CanvasNode) {
-  return Math.max(1, Math.min(4, Math.round(node.data.batchCount ?? 1)));
-}
-
-// Walk backwards through scheduling edges, including implicit locked references.
-// Keep independent work, recovery jobs and every input still needed by a live consumer.
-function unusedEditInputs(nodes: CanvasNode[], edges: CanvasEdge[], invalid: ReadonlyMap<string, NodeValidationError>,
-  recovering: (node: CanvasNode) => boolean) {
-  const unused = new Set<string>();
-  if (!invalid.size) return unused;
-  const consumers = new Map<string, string[]>();
-  const planned = new Set(nodes.map(node => node.id));
-  for (const { source, target } of edges) {
-    if (!planned.has(target)) continue;
-    const targets = consumers.get(source) ?? [];
-    targets.push(target);
-    consumers.set(source, targets);
-  }
-  for (const node of nodes.toReversed()) {
-    if (consumers.get(node.id)?.every(id => invalid.has(id) || unused.has(id)) &&
-        !invalid.has(node.id) && !recovering(node)) unused.add(node.id);
-  }
-  return unused;
-}
-
-function isWorkspaceFatalError(error: unknown): boolean {
-  return (error instanceof OpenDesignMediaError && (error.status === 401 || (error.status === 402 && error.phase !== 'download'))) || (error instanceof LinkError && (error.status === 401 || error.status === 402));
-}
+import { isWorkspaceFatalError, mediaBatchCount, planEditInputs, preflightWorkflow } from './workflow-preflight.ts';
 
 export interface ExecutionTrackingContext {
   ctx?: RequestTrackingContext;
@@ -3850,91 +3821,15 @@ export class WorkflowExecutor {
     }
 
     const editSources = new Map<string, Blob>();
-    const invalidEdits = new Map<string, NodeValidationError>();
-    const imageCounts = new Map<string, number>();
-    const validationContexts = new Map<string, NodeModelValidationContext>();
+    let invalidEdits = new Map<string, NodeValidationError>();
     if (totalNodes > 0) {
       try {
-        const planned = new Set<string>();
-        const validatedNodes: CanvasNode[] = [];
-        const batches = levels.flatMap((level) => Array.from({ length: Math.ceil(level.length / concurrency) },
-          (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
-        for (const batch of batches) {
-          for (const original of batch) {
-            const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
-            if (requested.type === 'image') {
-              imageCounts.set(`__planned_image__:${requested.id}`, mediaBatchCount(requested));
-            }
-            if (!stopOnError && requested.type !== 'video') {
-              if (images && requested.type === 'image') {
-                // Only predict the route. Input validation still belongs to this node, not its siblings.
-                const incoming = getOrderedIncomingEntries(initialCanvas, requested.id);
-                validationContexts.set(requested.id, {
-                  mode: requested.data.mode || normalizeImageMode(requested.data.mode, requested.data.model),
-                  hasReferenceImages: canvasMediaInputs(requested, incoming, planned).imageEntries.length > 0,
-                });
-              }
-              continue;
-            }
-            if (imageStates.get(requested.id)?.lookup || restoreOnlyVideoOrder(project, initialCanvas, requested, this.store.mediaBatches)) continue;
-            const { node, requiredProviderId } = bindExecutionProvider(requested, options);
-            const syncBinding = options.expectedVideoSpecs?.[node.id]?.syncBinding;
-            if (!stopOnError) {
-              await this.providers.preflightSyncVideo?.(node, { mode: resolveCanvasVideoMode(initialCanvas, node),
-                requireProvider: !!requiredProviderId, syncBinding }, options.signal);
-              if ((node.data.mode?.trim() && canonicalizeVideoMode(node.data.mode) !== 'video-to-video') ||
-                  !getOrderedIncomingEntries(initialCanvas, node.id).some(({ source }) =>
-                    source.type === 'image' && planned.has(source.id))) continue;
-            }
-            let checkingEdit = false;
-            try {
-              const referenceReview = options.referenceReviews?.get(node.id);
-              const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
-                options.signal, options.canAccessProject, referenceReview);
-              if (requiredProviderId) context.requireProvider = true;
-              // Expand only deduplicated direct styles. Lock-only references and frame inputs
-              // retain their normal placeholders, even when the same producer is wired twice.
-              if (context.videoEditInputs) {
-                context.videoEditInputs.styles = context.videoEditInputs.styles.flatMap(path =>
-                  Array.from({ length: imageCounts.get(path) ?? 1 }, (_, i) => i ? `${path}:${i}` : path));
-              }
-              if (!stopOnError) {
-                if (context.videoEditInputs) {
-                  checkingEdit = true;
-                  await validateBindings(this.providers, [node], options.signal,
-                    new Map([[node.id, { ...context, syncBinding }]]), editSources, true);
-                }
-                continue;
-              }
-              validatedNodes.push(node);
-              validationContexts.set(node.id, { ...context, syncBinding });
-            } catch (error) {
-              if (!stopOnError) {
-                options.signal?.throwIfAborted();
-                if (error instanceof CanvasRevisionConflictError || isWorkspaceFatalError(error)) throw error;
-                // Leave unrelated input and provider errors to normal per-node execution.
-                if (checkingEdit && error instanceof NodeValidationError) invalidEdits.set(node.id, error);
-                continue;
-              }
-              if (error instanceof NodeValidationError) {
-                const formatted = formatWorkflowValidationIssue(
-                  {
-                    code: error.code ?? 'text_missing_input',
-                    message: error.message,
-                    nodeId: node.id,
-                    nodeType: node.type,
-                  },
-                  node,
-                  totalNodes,
-                );
-                throw new NodeValidationError(formatted.message, error.code);
-              }
-              throw error;
-            }
-          }
-          for (const node of batch) planned.add(node.id);
-        }
-        if (validatedNodes.length) await validateBindings(this.providers, validatedNodes, options.signal, validationContexts, editSources, true);
+        invalidEdits = await preflightWorkflow({
+          levels, concurrency, stopOnError, canvas: initialCanvas, providers: this.providers, options,
+          images: Boolean(images), recovering, editSources,
+          prepare: (node, planned) => this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
+            options.signal, options.canAccessProject, options.referenceReviews?.get(node.id)),
+        });
       } catch (error) {
         if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
           this.tracker?.trackWorkflowRunFinished({
@@ -4024,7 +3919,7 @@ export class WorkflowExecutor {
     const videoReservations = media && new media.WorkflowReservations();
     try {
       const nodes = levels.flat();
-      const unused = unusedEditInputs(nodes, dependencies.edges, invalidEdits, node => Boolean(recovering(node)));
+      const { unused, levels: scheduledLevels } = planEditInputs(levels, dependencies, project.entities, invalidEdits, recovering);
       const scheduledNodes = nodes.filter(node => !unused.has(node.id));
       const allPlannedIds = new Set(scheduledNodes.map(n => n.id));
       const latestAtStart = media && videoReservations
@@ -4036,7 +3931,7 @@ export class WorkflowExecutor {
         await this.setNodesTransientStatus(project.id, initialCanvas.id, staleErrorClearMap, revision, jobId);
       }
 
-      for (const level of levels) {
+      for (const level of scheduledLevels) {
         if (level.some(node => node.type === 'video')) orderProject = await this.store.getProject(projectId);
         if (this.cancelledJobs.has(jobId) || signal.aborted) {
           throw new Error('工作流已取消');
