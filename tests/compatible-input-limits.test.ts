@@ -105,3 +105,16 @@ test('video preflight counts planned references before upstream image submission
     { name: 'ModelUnavailableError', modelId: 'clip', message: /at most 1 input images/ });
   assert.ok(calls.every(url => url.endsWith('/models')));
 });
+
+test('compatible workflow reports the planned batch limit without submitting media', async t => {
+  const { studio, providerId, model, calls, project, canvas } = await setup(t);
+  const ids = [project.id, canvas.id] as const;
+  await studio.store.addNode(...ids, { id: 'batch', type: 'image', data: { providerId, model, prompt: 'Still', batchCount: 4 } });
+  await studio.store.addNode(...ids, { id: 'movie', type: 'video', data: {
+    providerId, model: 'clip', prompt: 'Rain', mode: 'reference-to-video',
+  } });
+  await studio.store.connectNodes(...ids, { source: 'batch', target: 'movie', targetHandle: 'ref_image' });
+  const { job } = await studio.executor.runWorkflow(...ids, { all: true, stopOnError: false });
+  assert.match(job.error ?? '', /clip supports at most 1 input images/);
+  assert.ok(calls.every(url => url.endsWith('/models')));
+});

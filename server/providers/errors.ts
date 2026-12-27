@@ -13,6 +13,8 @@ export class ModelUnavailableError extends Error {
   }
 }
 
+export class CompatibleImageLimitError extends ModelUnavailableError {}
+
 export class MissingProviderCredentialsError extends Error {
   constructor(message: string) {
     super(message);

@@ -30,7 +30,7 @@ import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview } from '../remake/keyframe-review.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { clearFailedVideoReceipt, finishInterruptedBatch } from './receipt-protection.ts';
-import { MediaNodeBusyError, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
+import { CompatibleImageLimitError, MediaNodeBusyError, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { videoConfirmation, deliveryOrder, editReplacement, isVideoEditOrder, outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
 import { bindExecutionProvider, requireUpscaleReview, validateBindings, validateInputMedia, type GenerationGateway, type NodeModelValidationContext } from './execution-provider.ts';
 export type { GeneratedMediaOutput, NodeModelValidationContext } from './execution-provider.ts';
@@ -345,6 +345,38 @@ interface CanvasTransition {
 }
 
 export interface JobRetention { ttlMs?: number; maxFinished?: number }
+
+function generationCount(node: CanvasNode) {
+  return Math.max(1, Math.min(4, Math.round(node.data.batchCount ?? 1)));
+}
+
+// Predict downstream skips, then drop inputs only if every scheduled consumer is blocked.
+function unusedWorkflowInputs(levels: CanvasNode[][], edges: CanvasEdge[], failures: ReadonlyMap<string, Error>,
+  recovering: (node: CanvasNode) => unknown) {
+  const unused = new Set<string>();
+  if (!failures.size) return unused;
+  const blocked = new Set(failures.keys());
+  const nodes = levels.flat();
+  const planned = new Set(nodes.map(node => node.id));
+  const consumers = new Map<string, string[]>();
+  for (const { source, target } of edges) {
+    if (!planned.has(target)) continue;
+    const targets = consumers.get(source) ?? [];
+    targets.push(target);
+    consumers.set(source, targets);
+  }
+  for (const node of nodes) {
+    if (recovering(node)) blocked.delete(node.id);
+    if (blocked.has(node.id)) for (const target of consumers.get(node.id) ?? []) blocked.add(target);
+  }
+  for (const node of nodes.reverse()) {
+    if (!blocked.has(node.id) && consumers.get(node.id)?.every(id => blocked.has(id)) && !recovering(node)) {
+      blocked.add(node.id);
+      unused.add(node.id);
+    }
+  }
+  return unused;
+}
 
 export class WorkflowExecutor {
   private retention: JobRetention;
@@ -1552,6 +1584,15 @@ export class WorkflowExecutor {
     const mergedRefPaths = new Set(node.type === 'image'
       ? [...directImagePaths, ...consistency.refImagePaths]
       : [...consistency.refImagePaths, ...handleRefImages.map(img => img.path), ...directImagePaths]);
+    // Expand after merging so a wired and locked source contributes its batch only once.
+    if (node.type === 'video' && plannedUpstreamNodeIds) {
+      for (const id of plannedUpstreamNodeIds) {
+        const source = byId.get(id);
+        const key = `__planned_image__:${id}`;
+        if (source?.type !== 'image' || !mergedRefPaths.has(key)) continue;
+        for (let i = 1; i < generationCount(source); i++) mergedRefPaths.add(`__planned_image__:batch:${i}:${id}`);
+      }
+    }
 
     return {
       editInputs: await resolveEditInputs(this.store, projectId, node, resolvedImages[0],
@@ -2019,7 +2060,7 @@ export class WorkflowExecutor {
       ? { node: requestedNode, requiredProviderId: undefined } : bindExecutionProvider(requestedNode, options);
     if (!accepted && !pending) requireUpscaleReview(effectiveNode, options);
     const requestedCount = !(replace && switched) && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
-      ? Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1))) : 1;
+      ? generationCount(effectiveNode) : 1;
     let succeededCount = 0;
     const startGeneration = () => trace.start({
       workId: project.id, canvasId: canvas.id, nodeId, nodeType: effectiveNode.type,
@@ -3826,6 +3867,7 @@ export class WorkflowExecutor {
 
     const editSources = new Map<string, Blob>();
     const validationContexts = new Map<string, NodeModelValidationContext>();
+    const limitFailures = new Map<string, CompatibleImageLimitError>();
     if (totalNodes > 0) {
       try {
         const planned = new Set<string>();
@@ -3852,16 +3894,30 @@ export class WorkflowExecutor {
             if (!stopOnError) {
               await this.providers.preflightSyncVideo?.(node, { mode: resolveCanvasVideoMode(initialCanvas, node),
                 requireProvider: !!requiredProviderId, syncBinding }, options.signal);
-              continue;
+              if (!this.providers.validateMediaBindings ||
+                  !dependencies.edges.some(edge => edge.target === node.id && planned.has(edge.source))) continue;
             }
             try {
+              if (!stopOnError && this.providers.usesCompatibleVideo && !await this.providers.usesCompatibleVideo(node)) continue;
               const referenceReview = options.referenceReviews?.get(node.id);
               const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
                 options.signal, options.canAccessProject, referenceReview);
-              validatedNodes.push(node);
               if (requiredProviderId) context.requireProvider = true;
+              if (!stopOnError) {
+                if (context.videoInputs?.referenceImages.length) {
+                  await validateBindings(this.providers, [node], options.signal, new Map([[node.id, context]]), editSources, true);
+                }
+                continue;
+              }
+              validatedNodes.push(node);
               validationContexts.set(node.id, { ...context, syncBinding });
             } catch (error) {
+              if (!stopOnError) {
+                options.signal?.throwIfAborted();
+                // Other binding and input failures still belong to the node at execution time.
+                if (error instanceof CompatibleImageLimitError) limitFailures.set(node.id, error);
+                continue;
+              }
               if (error instanceof NodeValidationError) {
                 const formatted = formatWorkflowValidationIssue(
                   {
@@ -3940,6 +3996,7 @@ export class WorkflowExecutor {
     }
 
     const unavailable = new Set<string>();
+    const unused = unusedWorkflowInputs(levels, dependencies.edges, limitFailures, recovering);
     const recoveredVideos = new Set<string>();
     const failures: string[] = [];
     const nodeFailures: NonNullable<WorkflowJob['nodeFailures']> = [];
@@ -3969,9 +4026,10 @@ export class WorkflowExecutor {
     const imageReservations = images && new images.ImageReservations();
     const videoReservations = media && new media.WorkflowReservations();
     try {
-      const allPlannedIds = new Set(levels.flat().map(n => n.id));
+      const scheduledNodes = levels.flat().filter(node => !unused.has(node.id));
+      const allPlannedIds = new Set(scheduledNodes.map(n => n.id));
       const latestAtStart = media && videoReservations
-        ? await media.reserveWorkflow(this.store, project, initialCanvas, levels.flat(), videoReservations, imageReservations)
+        ? await media.reserveWorkflow(this.store, project, initialCanvas, scheduledNodes, videoReservations, imageReservations)
         : await this.store.getCanvas(project.id, initialCanvas.id);
       const staleErrorClearMap = staleErrorUpdates(latestAtStart.nodes, id =>
         allPlannedIds.has(id) && !this.activeNodeJobs.has(this.nodeExecutionKey(project.id, initialCanvas.id, id)));
@@ -3987,8 +4045,23 @@ export class WorkflowExecutor {
         let ready: CanvasNode[] = [];
         for (const node of level) {
           signal.throwIfAborted();
-          // Propagate a failed dependency through the graph, even if a prior take exists.
-          if (!recovering(node) && incoming.get(node.id)?.some(id => unavailable.has(id))) {
+          const limit = limitFailures.get(node.id);
+          // Report the limit on its consumer, even if we skipped its inputs.
+          if (limit || unused.has(node.id)) {
+            unavailable.add(node.id);
+            if (limit) {
+              failedNodes++;
+              failures.push(`${node.data.label} · ${limit.message}`);
+              nodeFailures.push(nodeFailure(node, limit));
+              await this.setNodeStatus(project.id, initialCanvas.id, node.id, 'error', {
+                batchWarning: 0, errorMessage: limit.message,
+              }, undefined, revision, jobId);
+              videoReservations?.release(node.id);
+            } else {
+              nodeFailures.push({ nodeId: node.id, reason: 'skipped' });
+            }
+          } else if (!recovering(node) && incoming.get(node.id)?.some(id => unavailable.has(id))) {
+            // Propagate a failed dependency even if a prior take exists.
             unavailable.add(node.id);
             nodeFailures.push({ nodeId: node.id, reason: 'skipped' });
             await this.setNodeStatus(project.id, initialCanvas.id, node.id, 'error', {

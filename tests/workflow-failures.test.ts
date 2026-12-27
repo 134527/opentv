@@ -6,7 +6,9 @@ import { test, type TestContext } from 'node:test';
 import { imageInputSnapshot } from '../shared/rejected-image.ts';
 import { toAssetRef } from '../server/projects/asset-paths.ts';
 import { NodeValidationError } from '../shared/node-validation.ts';
-import { VideoPendingError } from '../server/providers/errors.ts';
+import { ModelUnavailableError, VideoPendingError } from '../server/providers/errors.ts';
+import { checkCompatibleLimits } from '../server/providers/provider-support.ts';
+import { compatibleCatalog } from '../shared/compatible-capabilities.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
 import { createOpenDesignTaskFailureError, OpenDesignMediaError, VideoSubmissionUnknownError } from '../server/providers/opendesign.ts';
@@ -34,6 +36,104 @@ async function fixture(t: TestContext, type: 'image' | 'video', batchCount = 1) 
   };
   return { root, store, ids, providers, run, executor };
 }
+
+async function compatibleWorkflow(t: TestContext, count: number, discovery: boolean) {
+  const { store, ids, providers, executor } = await fixture(t, 'image', count);
+  const [model] = compatibleCatalog({ providerId: 'studio', baseUrl: 'https://studio.invalid/v1' },
+    new Map([['clip', { modality: 'video', supportsReferenceImages: true, maxInputImages: discovery ? undefined : 1 }]]));
+  if (discovery) {
+    assert.equal(model.compatible?.declared.maxInputImages, undefined);
+    assert.equal(model.capabilities?.maxInputImages, 1);
+  }
+  const images: string[] = [];
+  const videos: string[][] = [];
+  providers.validateMediaBindings = async (nodes, _, contexts) => {
+    for (const node of nodes) {
+      const inputs = contexts?.get(node.id)?.videoInputs;
+      if (inputs && node.data.model === 'clip') checkCompatibleLimits(model, inputs);
+    }
+  };
+  providers.generateImage = async ({ prompt }) => {
+    images.push(prompt);
+    return { model: 'mock', outputs: [{ buffer: VALID_PNG_BUFFER, mimeType: 'image/png' }] };
+  };
+  providers.generateVideo = async ({ referenceImagePaths }) => {
+    videos.push(referenceImagePaths ?? []);
+    return { model: 'mock', outputs: [{ buffer: VALID_MP4_BUFFER, mimeType: 'video/mp4' }] };
+  };
+  const addVideo = (id: string) => store.addNode(...ids, { type: 'video', id, data: {
+    prompt: 'Travel', model: id, providerId: 'studio', mode: 'reference-to-video',
+  } });
+  await addVideo('clip');
+  const edges = [{ id: 'link', source: 'shot', target: 'clip' }];
+  await store.updateCanvas(...ids, { edges });
+  const run = (stopOnError: boolean) => executor.runWorkflow(...ids, { all: true, stopOnError });
+  return { run, images, videos, store, ids, addVideo, edges, providers };
+}
+
+for (const discovery of [false, true]) for (const stop of [true, false]) {
+  test(`compatible video rejects four planned images before dispatch (discovery=${discovery}, stop=${stop})`, async t => {
+    const { run, images, videos, store, ids, edges } = await compatibleWorkflow(t, 4, discovery);
+    await store.addNode(...ids, { type: 'image', id: 'other', data: { prompt: 'Other' } });
+    await store.addNode(...ids, { type: 'video', id: 'next', data: { prompt: 'Next', mode: 'video-to-video' } });
+    await store.updateCanvas(...ids, { edges: [...edges, { id: 'follow', source: 'clip', target: 'next' }] });
+    const message = /clip supports at most 1 input images/;
+    if (stop) {
+      await assert.rejects(run(stop), { name: 'ModelUnavailableError', modelId: 'clip', message });
+    } else {
+      const { canvas, job } = await run(stop);
+      assert.match(canvas.nodes.find(n => n.id === 'clip')!.data.errorMessage ?? '', message);
+      assert.equal(job.status, 'error');
+      assert.equal(job.nodeFailures?.find(f => f.nodeId === 'next')?.reason, 'skipped');
+      assert.equal(canvas.nodes.find(n => n.id === 'next')!.data.status, 'error');
+      assert.equal(canvas.nodes.find(n => n.id === 'other')!.data.status, 'completed');
+    }
+    assert.deepEqual(images, stop ? [] : ['Other']);
+    assert.deepEqual(videos, []);
+  });
+
+  test(`compatible video accepts one planned image (discovery=${discovery}, stop=${stop})`, async t => {
+    const { run, images, videos } = await compatibleWorkflow(t, 1, discovery);
+    assert.equal((await run(stop)).job.status, 'completed');
+    assert.equal(images.length, 1);
+    assert.equal(videos[0].length, 1);
+  });
+}
+
+test('unrelated model availability errors do not prune planned inputs', async t => {
+  const { run, images, providers } = await compatibleWorkflow(t, 1, false);
+  providers.validateMediaBindings = async nodes => {
+    if (nodes.some(node => node.type === 'video')) throw new ModelUnavailableError('clip', 'Unavailable');
+  };
+  const { job } = await run(false);
+  assert.match(job.error ?? '', /Unavailable/);
+  assert.equal(images.length, 1);
+});
+
+test('valid video retains a shared image and a fresh locked reference after a limit failure', async t => {
+  const { run, videos, images, store, ids, edges, addVideo } = await compatibleWorkflow(t, 1, true);
+  await addVideo('wide');
+  await store.addNode(...ids, { type: 'image', id: 'extra', data: { prompt: 'Extra', batchCount: 4 } });
+  const old = toAssetRef(await store.saveAssetBuffer(ids[0], {
+    filename: 'old.png', kind: 'image', buffer: VALID_PNG_BUFFER,
+  }));
+  await store.addNode(...ids, { type: 'image', id: 'actor', data: { prompt: 'Actor', outputAssets: [old] } });
+  await store.updateProject(ids[0], { entities: [{ id: 'hero', kind: 'character', name: 'Hero',
+    description: '', visualPrompt: '', refNodeId: 'actor' }] });
+  await store.updateCanvas(...ids, { edges: [...edges, { id: 'shared', source: 'shot', target: 'wide' },
+    { id: 'exclusive', source: 'extra', target: 'clip' }],
+    consistencyLock: { locked: true, characterIds: ['hero'] } });
+  const { canvas, job } = await run(false);
+  assert.match(job.error ?? '', /clip supports at most 1 input images/);
+  assert.equal(images.length, 2);
+  assert.equal(videos.length, 1);
+  assert.equal(videos[0].length, 2);
+  assert.ok(!videos[0].some(file => file.endsWith(old.relativePath)));
+  for (const id of ['shot', 'actor']) {
+    const asset = canvas.nodes.find(n => n.id === id)!.data.outputAssets![0];
+    assert.ok(videos[0].some(file => file.endsWith(asset.relativePath)));
+  }
+});
 
 for (const type of ['image', 'video'] as const) {
   for (const [count, failAt] of [[2, 2], [2, 1], [1, 1]]) {
