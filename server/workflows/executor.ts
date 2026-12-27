@@ -6,7 +6,8 @@ import { classifyNodeStatusPatch, retainOrderState, settledIdleStatus, staleErro
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
 import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image.ts';
 import type { ReferenceReview } from '../../shared/video-references.ts';
-import { workflowLevels, referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
+import { referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
+import { computeProtectedNodeIds, computeTopologicalLevels, expandPlannedReferences, generationCount, incomingSources, unusedWorkflowInputs } from './workflow-plan.ts';
 import { usesRunway } from '../../shared/runway.ts';
 import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { imageOrigin, resolveEditInputs, type ImageEditInputs } from './image-inputs.ts';
@@ -46,7 +47,6 @@ import {
   canvasMediaInputs, connectedImageAssets, getOrderedIncomingEntries,
   explicitFrameIssue,
   formatWorkflowValidationIssue,
-  isWorkflowSource,
   referenceRoleConflict, lipsyncInputConflict,
   NodeValidationError,
   normalizeAudioMode,
@@ -346,38 +346,6 @@ interface CanvasTransition {
 
 export interface JobRetention { ttlMs?: number; maxFinished?: number }
 
-function generationCount(node: CanvasNode) {
-  return Math.max(1, Math.min(4, Math.round(node.data.batchCount ?? 1)));
-}
-
-// Predict downstream skips, then drop inputs only if every scheduled consumer is blocked.
-function unusedWorkflowInputs(levels: CanvasNode[][], edges: CanvasEdge[], failures: ReadonlyMap<string, Error>,
-  recovering: (node: CanvasNode) => unknown) {
-  const unused = new Set<string>();
-  if (!failures.size) return unused;
-  const blocked = new Set(failures.keys());
-  const nodes = levels.flat();
-  const planned = new Set(nodes.map(node => node.id));
-  const consumers = new Map<string, string[]>();
-  for (const { source, target } of edges) {
-    if (!planned.has(target)) continue;
-    const targets = consumers.get(source) ?? [];
-    targets.push(target);
-    consumers.set(source, targets);
-  }
-  for (const node of nodes) {
-    if (recovering(node)) blocked.delete(node.id);
-    if (blocked.has(node.id)) for (const target of consumers.get(node.id) ?? []) blocked.add(target);
-  }
-  for (const node of nodes.reverse()) {
-    if (!blocked.has(node.id) && consumers.get(node.id)?.every(id => blocked.has(id)) && !recovering(node)) {
-      blocked.add(node.id);
-      unused.add(node.id);
-    }
-  }
-  return unused;
-}
-
 export class WorkflowExecutor {
   private retention: JobRetention;
   private finished = new Map<string, NodeJS.Timeout>();
@@ -464,27 +432,6 @@ export class WorkflowExecutor {
       if (oldest === undefined) break;
       ledger.delete(oldest);
     }
-  }
-
-  private computeProtectedNodeIds(canvas: CanvasDocument, targetNodeIds: Iterable<string>): Set<string> {
-    const incoming = new Map<string, string[]>();
-    for (const edge of canvas.edges) {
-      const list = incoming.get(edge.target) ?? [];
-      list.push(edge.source);
-      incoming.set(edge.target, list);
-    }
-    const protectedIds = new Set<string>(targetNodeIds);
-    const stack = [...protectedIds];
-    while (stack.length > 0) {
-      const current = stack.pop()!;
-      for (const source of incoming.get(current) ?? []) {
-        if (!protectedIds.has(source)) {
-          protectedIds.add(source);
-          stack.push(source);
-        }
-      }
-    }
-    return protectedIds;
   }
 
   private canFastForwardRevision(
@@ -1584,14 +1531,8 @@ export class WorkflowExecutor {
     const mergedRefPaths = new Set(node.type === 'image'
       ? [...directImagePaths, ...consistency.refImagePaths]
       : [...consistency.refImagePaths, ...handleRefImages.map(img => img.path), ...directImagePaths]);
-    // Expand after merging so a wired and locked source contributes its batch only once.
     if (node.type === 'video' && plannedUpstreamNodeIds) {
-      for (const id of plannedUpstreamNodeIds) {
-        const source = byId.get(id);
-        const key = `__planned_image__:${id}`;
-        if (source?.type !== 'image' || !mergedRefPaths.has(key)) continue;
-        for (let i = 1; i < generationCount(source); i++) mergedRefPaths.add(`__planned_image__:batch:${i}:${id}`);
-      }
+      expandPlannedReferences(mergedRefPaths, plannedUpstreamNodeIds, byId);
     }
 
     return {
@@ -2002,7 +1943,7 @@ export class WorkflowExecutor {
     const readCanvas = () => this.store.getCanvas(project.id, canvas.id);
     let effectiveExpectedRevision = options.expectedRevision;
     const nodeTargetSet = new Set([nodeId]);
-    const nodeProtectedSet = this.computeProtectedNodeIds(canvas, nodeTargetSet);
+    const nodeProtectedSet = computeProtectedNodeIds(canvas, nodeTargetSet);
     if (!workflowRevision && effectiveExpectedRevision !== undefined && effectiveExpectedRevision !== canvas.revision) {
       if (
         canvas.revision &&
@@ -3722,16 +3663,6 @@ export class WorkflowExecutor {
     return result.canvas;
   }
 
-  private computeTopologicalLevels(
-    canvas: CanvasDocument,
-    targetIds?: Set<string>,
-  ): CanvasNode[][] {
-    const nodes = canvas.nodes.filter(n => (!targetIds || targetIds.has(n.id)) && !isWorkflowSource(canvas, n));
-    const levels = workflowLevels(canvas, nodes);
-    if (!levels) throw new Error('Workflow graph contains a cycle; please remove circular edges');
-    return levels;
-  }
-
   async runWorkflow(
     projectId: string,
     canvasId?: string,
@@ -3769,7 +3700,7 @@ export class WorkflowExecutor {
         .map(n => n.id)) : undefined;
     const known = new Set(initialCanvas.nodes.map(n => n.id));
     const activeWorkflowTargets = new Set<string>(targetIds ?? known);
-    let activeWorkflowProtected = this.computeProtectedNodeIds(initialCanvas, activeWorkflowTargets);
+    let activeWorkflowProtected = computeProtectedNodeIds(initialCanvas, activeWorkflowTargets);
     const releaseCancelledChildFromScope = (cancelledId: string) => {
       if (!activeWorkflowTargets.has(cancelledId)) return;
       const outgoing = new Map<string, string[]>();
@@ -3786,7 +3717,7 @@ export class WorkflowExecutor {
           if (activeWorkflowTargets.has(target)) stack.push(target);
         }
       }
-      activeWorkflowProtected = this.computeProtectedNodeIds(initialCanvas, activeWorkflowTargets);
+      activeWorkflowProtected = computeProtectedNodeIds(initialCanvas, activeWorkflowTargets);
     };
     const runId = options.jobId ?? `wf-${randomUUID()}`;
     let effectiveExpectedRevision = options.expectedRevision;
@@ -3836,7 +3767,7 @@ export class WorkflowExecutor {
     const scheduled = isAdaptation && !guarded && project.adaptationMeta && this.providers.reviewVideo
       ? shootingSchedule(initialCanvas, targetIds) : initialCanvas;
     const dependencies = withReferenceDependencies(scheduled, project.entities);
-    const levels = this.computeTopologicalLevels(dependencies, targetIds);
+    const levels = computeTopologicalLevels(dependencies, targetIds);
     if (options.referenceReviews?.size) {
       const planned = new Set(levels.flat().map(n => n.id));
       for (const node of levels.flat()) {
@@ -4001,12 +3932,7 @@ export class WorkflowExecutor {
     const failures: string[] = [];
     const nodeFailures: NonNullable<WorkflowJob['nodeFailures']> = [];
     let unconfirmedVideo: VideoPendingError | undefined; // Reported after the other shots settle.
-    const incoming = new Map<string, string[]>();
-    for (const edge of scheduled.edges) {
-      const sources = incoming.get(edge.target) ?? [];
-      sources.push(edge.source);
-      incoming.set(edge.target, sources);
-    }
+    const incoming = incomingSources(scheduled.edges);
     let executedNodes = 0;
     let succeededNodes = 0, failedNodes = 0, heldNodes = 0;
     let cancelledNodes = 0;
