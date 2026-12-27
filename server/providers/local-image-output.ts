@@ -7,13 +7,15 @@ export function invalidLocalImage(buffer: Buffer) {
   if (!buffer.length) return true;
   // A proxy can serve an error page with HTTP 200 and an image content type.
   // Check the prefix without requiring a specific codec or rejecting SVG markup.
-  const bytes = buffer.subarray(0, 512);
-  const bom = bytes.length >= 2 ? bytes.readUInt16BE(0) : 0;
-  const prefix = bom === 0xfffe || bom === 0xfeff
-    ? new TextDecoder(bom === 0xfffe ? 'utf-16le' : 'utf-16be').decode(bytes)
-    : bytes.toString('utf8');
-  if (prefix.includes('\0')) return false;
-  let content = stripVTControlCharacters(prefix).trimStart().replace(/^<\?xml[^>]*>\s*/i, '');
+  const bom = buffer.length >= 2 ? buffer.readUInt16BE(0) : 0;
+  const utf16 = bom === 0xfffe || bom === 0xfeff;
+  const prefix = utf16
+    ? new TextDecoder(bom === 0xfffe ? 'utf-16le' : 'utf-16be').decode(buffer.subarray(0, 2 + 512 * 2))
+    : buffer.toString('utf8', 0, 512);
+  if (!utf16 && prefix.includes('\0')) return false;
+  // Node's VT stripper can leave part of a colon-separated SGR color behind.
+  const plain = prefix.replace(/(?:\x1b\[|\x9b)[\d:;]*m/g, '');
+  let content = stripVTControlCharacters(plain).trimStart().replace(/^<\?xml[^>]*>\s*/i, '');
   while (content.startsWith('<!--')) {
     const end = content.indexOf('-->', 4);
     if (end < 0) break;

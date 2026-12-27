@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { it, beforeEach, type TestContext } from 'node:test';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
-import { makeValidPng } from './fixtures/media.ts';
+import { localImageErrorPages, makeValidPng } from './fixtures/media.ts';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
@@ -213,10 +213,10 @@ it('keeps a saved frame when ComfyUI returns documents and still accepts a valid
 });
 
 for (const [engine, type, slot] of [
-  ['comfyui', 'output', 1], ['freevideo', 'output', 0],
+  ['comfyui', 'output', 1], ['freevideo', 'output', 0], ['freevideo', 'output', 1],
   ['comfyui', 'temp', 1], ['freevideo', 'temp', 1],
 ] as const) {
-  it(engine + ' leaves all saved frames intact when a failed image would shift the ' + type + ' batch', async t => {
+  it(engine + ' leaves all saved frames intact when ' + type + ' slot ' + slot + ' fails', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'comfy-batch-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const paths = ['frame.png', 'frame-2.png', 'frame-3.png'].map(name => join(dir, name));
@@ -241,6 +241,7 @@ for (const [engine, type, slot] of [
       Buffer.from('\x1b[31m' + html + '\x1b[0m'),
       Buffer.from('\ufeff' + html, 'utf16le'),
       Buffer.from('\ufeff' + html, 'utf16le').swap16(),
+      ...localImageErrorPages(),
     ]) {
       files[slot][1] = body;
       await assert.rejects(run(), error => {

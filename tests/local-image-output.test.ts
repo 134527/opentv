@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { ProviderService } from '../server/providers/store.ts';
-import { makeValidJpeg, makeValidPng } from './fixtures/media.ts';
+import { localImageErrorPages, makeValidJpeg, makeValidPng } from './fixtures/media.ts';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 
 for (const engine of ['sglang', 'tela'] as const) {
@@ -64,7 +64,7 @@ for (const engine of ['sglang', 'tela'] as const) {
     data = [encoded, url, { b64_json: third.toString('base64') }];
     const page = Buffer.from('\ufeff<!-- proxy --><html>private-detail</html>', 'utf16le');
     const ansi = Buffer.from('\x1b[31m<html>private-detail</html>\x1b[0m');
-    for (const body of [Buffer.alloc(0), page, Buffer.from(page).swap16(), ansi]) {
+    for (const body of [Buffer.alloc(0), page, Buffer.from(page).swap16(), ansi, ...localImageErrorPages()]) {
       download = body;
       await expectInvalidBatch();
     }

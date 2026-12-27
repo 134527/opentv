@@ -1,5 +1,17 @@
 import { deflateSync } from 'node:zlib';
 
+export function localImageErrorPages() {
+  const html = '<html>private-detail</html>';
+  const terminated = Buffer.from('\ufeff' + html + '\0', 'utf16le');
+  const commented = Buffer.from('\ufeff<!--' + 'x'.repeat(260) + '-->' + html, 'utf16le');
+  return [
+    Buffer.from('\x1b[38:2::255:0:0m' + html + '\x1b[0m'),
+    Buffer.from('\x1b[38:5:196m' + html + '\x1b[0m'),
+    terminated, Buffer.from(terminated).swap16(),
+    commented, Buffer.from(commented).swap16(),
+  ];
+}
+
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
