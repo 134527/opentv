@@ -25,6 +25,7 @@ interface MockVideoAttempt {
 
 interface QuotaFixtureOptions {
   mediaBatches?: boolean;
+  ffmpegPath?: string;
   videoQuota?: number;
   missingAssets?: boolean;
   noIdentity?: boolean;
@@ -371,6 +372,7 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
     ...(enabled && { OPENTV_MEDIA_BATCHES: '1' }),
     HOME: home,
     PATH: '',
+    ...(opts.ffmpegPath && { FFMPEG_PATH: opts.ffmpegPath, TEMP: home, TMP: home, TMPDIR: home }),
     AMR_HOME: amr,
     OPENTV_VELA_BIN: path.join(home, 'missing-vela'),
     OPENTV_PROJECTS_DIR: path.join(home, 'projects'),

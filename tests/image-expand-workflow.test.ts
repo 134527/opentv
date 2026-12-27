@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 import { PNG } from 'pngjs';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { mediaOwner, mediaRetry } from '../server/workflows/media-retry.ts';
 import { captureRunInputs, fingerprint } from '../server/workflows/run-review.ts';
@@ -19,7 +20,10 @@ const picture = { x: 60, y: 0, width: 120, height: 120 };
 
 /** Answers are used one after the other. An error is thrown after the order was accepted. */
 async function setup(t: TestContext, answers: (Buffer | Error)[], batchCount = 1) {
-  const { studio: { store } } = await createQuotaFixture(t, { mediaBatches: true });
+  // The offline fixture clears PATH and the runner's media tool overrides.
+  const { ffmpeg } = await resolveMediaBinaries();
+  assert.ok(ffmpeg, 'Expansion tests require FFmpeg');
+  const { studio: { store } } = await createQuotaFixture(t, { mediaBatches: true, ffmpegPath: ffmpeg });
   const member = await mediaOwner();
   assert.ok(member?.accountHash);
   const { project, canvas } = await store.createProject({ name: 'expand' });

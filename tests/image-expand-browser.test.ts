@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { PNG } from 'pngjs';
 import { createServer } from '../server/index.ts';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { browserTestConfig } from './helpers/browser.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
@@ -43,9 +44,14 @@ for (const [locale, outputs] of [
 ] as const) test('expand a picture into a new node in ' + locale, async t => {
   const { executablePath, screenshots } = browserTestConfig;
   if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+  const { ffmpeg } = await resolveMediaBinaries();
+  assert.ok(ffmpeg, 'Expansion tests require FFmpeg');
   const home = await mkdtemp(path.join(os.tmpdir(), 'expand-dialog-'));
   const fixture = manageOpenDesignFixture(t, home);
-  fixture.setEnvironment({ HOME: home, PATH: browserTestConfig.path, OPENTV_TELEMETRY: '0', TMPDIR: home });
+  fixture.setEnvironment({
+    HOME: home, PATH: browserTestConfig.path, OPENTV_TELEMETRY: '0', FFMPEG_PATH: ffmpeg,
+    TMPDIR: home, TEMP: home, TMP: home,
+  });
   const studio = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, tracking: { spmA: null },
