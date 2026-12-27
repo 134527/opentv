@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localImageMime } from './local-image-format.ts';
@@ -178,13 +179,25 @@ function couldBeImage({ filename, format }: ComfyHistoryOutputItem) {
   return !extraSidecars.has(path.extname(filename).toLowerCase());
 }
 
-// An error page can have any label, and even the MIME type of the clip. Every video
-// container has control bytes in its header, such as sizes and version numbers. Text
-// has none, except for the zero next to each Latin character in UTF-16.
+// Ignore terminal formatting, but keep binary control bytes as evidence of a container.
+function printable(text: string) {
+  return /^[^\x00-\x08\x0b\x0e-\x1f\x7f]+$/.test(stripVTControlCharacters(text));
+}
+
 function isText(buffer: Buffer) {
   const prefix = buffer.toString('latin1', 0, 512);
-  return /^(?:\xff\xfe|\xfe\xff)/.test(prefix) || /^[^\x00-\x08\x0b\x0e-\x1f\x7f]+$/.test(prefix)
-    || /^(?:[\t\n\r -~\xa0-\xff]\0)+$/.test(prefix) || /^(?:\0[\t\n\r -~\xa0-\xff])+$/.test(prefix);
+  if (/^(?:\xff\xfe|\xfe\xff)/.test(prefix) || printable(prefix)) return true;
+  // Matroska's EBML header can contain short runs of zero-padded values.
+  if (!prefix.includes('\0') || prefix.length % 2 || prefix.startsWith('\x1a\x45\xdf\xa3')) return false;
+
+  // Without a BOM, look for adjacent Latin characters in one byte order.
+  // Check controls after decoding so punctuation and other scripts can coexist.
+  const bytes = buffer.subarray(0, prefix.length);
+  for (const encoding of ['utf-16le', 'utf-16be']) {
+    const text = new TextDecoder(encoding).decode(bytes);
+    if (/[\t\n\r -~\xa0-\xff]{2}|^[\t\n\r -~\xa0-\xff]$/.test(text) && printable(text)) return true;
+  }
+  return false;
 }
 
 // The file name or history format says video, whatever the /view response claims to be.
