@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { checkCompatibleLimits } from '../server/providers/provider-support.ts';
 import { compatibleCatalog } from '../shared/compatible-capabilities.ts';
+import { validationMessage } from '../shared/node-validation.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { createWorkflowProviderAdapter, ModelUnavailableError } from '../server/providers/store.ts';
 import { createServer } from './fixtures/server.ts';
@@ -142,7 +143,7 @@ async function frameWorkflow(t: TestContext, limit: number | null, engine?: 'com
       ...channel, prompt: 'Rain', mode,
     } });
     await studio.store.connectNodes(...ids, { source, target: node.id,
-      targetHandle: mode === 'image-to-video' ? 'first_frame' : 'ref_image' });
+      targetHandle: mode === 'reference-to-video' ? 'ref_image' : 'first_frame' });
     return node.id;
   };
   const lock = async (refAssetPath?: string, refNodeId?: string) => {
@@ -174,8 +175,7 @@ for (const stop of [true, false]) {
     const { job } = await run(stop);
     assert.equal(job.status, 'completed', job.error);
     assert.deepEqual(calls, ['image-to-video']);
-    assert.equal(references[0].length, 1);
-    assert.ok(references[0][0].endsWith(inputAssets[0].relativePath));
+    assert.deepEqual(references[0], [await store.resolveAssetAbsolutePath(ids[0], inputAssets[0].relativePath)]);
   });
 
   for (const limit of [4, null]) {
@@ -202,6 +202,85 @@ for (const stop of [true, false]) {
     assert.deepEqual(calls.sort(), ['Batch', 'Batch', 'Still', 'image-to-video', 'reference-to-video']);
   });
 }
+
+async function missingImageWorkflow(t: TestContext, mode = 'image-to-video') {
+  const workflow = await frameWorkflow(t, 4);
+  const { image, video, inputAssets, store, ids } = workflow;
+  const source = await image('Batch', 2);
+  const shot = await video(source, mode);
+  await store.updateNode(...ids, shot, { data: { inputAssets: [inputAssets[0]] } });
+  await rm(await store.resolveAssetAbsolutePath(ids[0], inputAssets[0].relativePath));
+  return { ...workflow, source, shot };
+}
+
+for (const stop of [true, false]) {
+  test(`a missing saved image cannot hide an incompatible first-frame batch (stopOnError=${stop})`, async t => {
+    const { calls, image, source, shot, run } = await missingImageWorkflow(t);
+    await image('Independent', 1);
+    if (stop) {
+      await assert.rejects(run(true), { code: 'media_input_missing' });
+      assert.deepEqual(calls, []);
+      return;
+    }
+    const { job, canvas } = await run(false);
+    assert.deepEqual(calls, ['Independent']);
+    assert.match(canvas.nodes.find(n => n.id === shot)!.data.errorMessage ?? '', frameError);
+    assert.equal(job.nodeFailures?.find(f => f.nodeId === source)?.reason, 'skipped');
+  });
+}
+
+test('a missing image does not hide extra first frames from a HappyWan frame pair', async t => {
+  const { calls, image, source, shot, store, ids, run } = await missingImageWorkflow(t, 'first-last-frame');
+  await store.updateNode(...ids, shot, { data: { providerId: 'opendesign-account', model: 'opendesign:happywan' } });
+  const last = await image('Last', 1);
+  await store.connectNodes(...ids, { source: last, target: shot, targetHandle: 'last_frame' });
+  await image('Independent', 1);
+  const { job, canvas } = await run(false);
+  assert.deepEqual(calls, ['Independent']);
+  assert.equal(canvas.nodes.find(n => n.id === shot)!.data.errorMessage,
+    'HappyWan ' + validationMessage('video_frame_reference_conflict', 'zh-CN'));
+  for (const id of [source, last]) assert.equal(job.nodeFailures?.find(f => f.nodeId === id)?.reason, 'skipped');
+});
+
+test('a missing image does not hide a single-reference limit', async t => {
+  const { calls, image, source, shot, store, ids, run } = await missingImageWorkflow(t, 'reference-to-video');
+  await store.updateNode(...ids, shot, { data: { providerId: 'fal', model: 'fal:clip' } });
+  await image('Independent', 1);
+  const { job, canvas } = await run(false);
+  assert.deepEqual(calls, ['Independent']);
+  assert.equal(canvas.nodes.find(n => n.id === shot)!.data.errorMessage,
+    validationMessage('video_ref_single_image', 'zh-CN'));
+  assert.equal(job.nodeFailures?.find(f => f.nodeId === source)?.reason, 'skipped');
+});
+
+test('a reference batch inside the limit still checks missing media before dispatch', async t => {
+  const { calls, shot, run } = await missingImageWorkflow(t, 'reference-to-video');
+  const { job } = await run(false);
+  assert.deepEqual(calls, ['Batch', 'Batch']);
+  assert.equal(job.nodeFailures?.find(f => f.nodeId === shot)?.reason, 'input');
+  assert.match(job.error ?? '', /1\.png/);
+});
+
+test('a provider accepting extra frames still checks for missing media before video generation', async t => {
+  const { adapter, calls, shot, run } = await missingImageWorkflow(t);
+  t.mock.method(adapter, 'validateMediaBindings', async () => new Map());
+  const { job } = await run(false);
+  assert.equal(job.nodeFailures?.find(f => f.nodeId === shot)?.reason, 'input');
+  assert.match(job.error ?? '', /1\.png/);
+  assert.ok(!calls.includes('image-to-video'));
+});
+
+test('a missing saved image on a blocked shot leaves both frames for a shared reference video', async t => {
+  const { calls, references, video, source, shot, store, ids, run } = await missingImageWorkflow(t);
+  const valid = await video(source, 'reference-to-video');
+  const { canvas } = await run(false);
+  assert.deepEqual(calls, ['Batch', 'Batch', 'reference-to-video']);
+  assert.match(canvas.nodes.find(n => n.id === shot)!.data.errorMessage ?? '', frameError);
+  assert.equal(canvas.nodes.find(n => n.id === valid)!.data.status, 'completed');
+  const frames = canvas.nodes.find(n => n.id === source)!.data.outputAssets!;
+  assert.equal(frames.length, 2);
+  assert.deepEqual(references[0], await Promise.all(frames.map(frame => store.resolveAssetAbsolutePath(ids[0], frame.relativePath))));
+});
 
 test('a failed first-frame rerun saves the error alongside the previous video take', async t => {
   const { calls, image, video, lock, store, ids, run } = await frameWorkflow(t, 4);
@@ -238,7 +317,7 @@ test('a surviving reference video keeps its locked sheet when the wired first fr
   assert.deepEqual(calls, ['Sheet', 'Sheet', 'reference-to-video']);
   const outputs = canvas.nodes.find(n => n.id === sheet)!.data.outputAssets!;
   assert.equal(references[0].length, 2);
-  for (const output of outputs) assert.ok(references[0].some(path => path.endsWith(output.relativePath)));
+  for (const output of outputs) assert.ok(references[0].includes(await store.resolveAssetAbsolutePath(ids[0], output.relativePath)));
 });
 
 test('continuing skips the entire image chain feeding only an invalid first frame', async t => {
