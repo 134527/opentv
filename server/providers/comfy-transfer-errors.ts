@@ -54,6 +54,25 @@ export function isHttpErrorDetail(detail: string) {
     || /^(?:retry[- ]after\b|request[- ]id[:=]|https?:\/\/|\/)/i.test(detail);
 }
 
+// A named prompt and a failed clip can have identical headers. Skipping a
+// download renumbers later clips. Only recognize complete scene captions.
+// Anything ambiguous falls through to the usual HTTP reason-phrase check.
+const sceneCaptions = [
+  /^(?:a|an|the) (?:(?:short|silent|animated|documentary|feature) )?(?:film|movie|portrait|scene)$/,
+  /^(?:a|an|the) \p{L}+ (?:explorer|travell?er|hero|stranger|soldier|artist)$/u,
+  /^(?:a|an|the) (?:\p{L}+ )?(?:station|city|village|street|forest|beach|harbou?r) at (?:dawn|dusk|sunrise|sunset|night|midnight)$/u,
+  /^"[\p{L} ]+" on (?:a|the) (?:poster|sign|billboard|screen)$/u,
+];
+
+export function isScenePrompt(text: string) {
+  const title = /^(?:Conflict|Gone):[ \t]+(\S.*)$/i.exec(text);
+  if (!title) return false;
+  const caption = title[1].toLowerCase().replace(/ +/g, ' ').replace(/[.!?]$/, '');
+  if (sceneCaptions.some(pattern => pattern.test(caption))) return true;
+  const group = /^(?:two|three|four|several) (?:soldiers|friends|rivals|strangers|people|children|travell?ers) (.+)$/.exec(caption);
+  return !!group && /^(?:face|watch|follow|approach|meet|chase) (?:each other|one another|(?:a|an|the) \p{L}+)$/u.test(group[1]);
+}
+
 // HTTP clients can include a URL in the diagnostic. Check the structured
 // prefix before splitting on colons, then match short transport errors in full.
 export function isTransferFailure(line: string) {

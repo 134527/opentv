@@ -4,7 +4,7 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isExtraMovie, isMediaContent, isTensorSidecar, probeOutputKind } from './local-media-format.ts';
 import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
-import { isHttpErrorDetail, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
+import { isHttpErrorDetail, isScenePrompt, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader } from '../media/validate-media.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
@@ -271,14 +271,16 @@ function isText(buffer: Buffer, header: string | null) {
   return false;
 }
 
-function isMetadata(value: unknown, depth = 0): boolean {
+function isMetadata(value: unknown, depth = 0, prompt = false): boolean {
   // A deeply wrapped response cannot safely be skipped as metadata.
   if (depth > 8) return false;
   // Custom nodes export optional settings directly. A bare false differs from {"success":false}.
   if (value === null || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value) && !isFailureHeading(String(value));
+  const field = !prompt ? 'output' : Array.isArray(value) ? 'promptEntry' : 'prompt';
   return (Array.isArray(value) ? value : [value]).every(entry => {
-    if (typeof entry === 'string') return !entry.trim() || isDocumentText(entry.trim());
+    if (Array.isArray(entry)) return isMetadata(entry, depth + 1, prompt);
+    if (typeof entry === 'string') return !entry.trim() || isDocumentText(entry.trim(), field);
     if (entry?.success === false || entry?.ok === false) return false;
     // FastAPI uses a list of field diagnostics instead of a single error string.
     if (Array.isArray(entry?.detail) && entry.detail.some((issue: unknown) =>
@@ -311,8 +313,7 @@ function isFailureHeading(text: string, field: 'status' | 'prompt' | 'output' = 
   // Python and Node prefix the same file error differently. Inspect the
   // diagnostic before splitting on the colon that introduces the path.
   if (/^(?:\[errno \d+\]\s+|E[A-Z]+:\s*)(?:no such file or directory|permission denied|not a directory|is a directory)\b/i.test(text)) return true;
-  // Only a named prompt may describe a sign starting with an HTTP status.
-  // Keep bare codes and protocol status lines strict, and check the full reason below.
+  // Only standalone named prompts may describe a sign starting with an HTTP status and a reason.
   const promptStatus = field === 'prompt' && /^http\s+[45]\d\d\s+\S/i.test(text);
   if (promptStatus) text = text.replace(/^http\s+/i, '');
   else if (/^http(?:\/[\d.]+)?\s+[45]\d\d\b/i.test(text)) return true;
@@ -365,8 +366,10 @@ function isFailureHeading(text: string, field: 'status' | 'prompt' | 'output' = 
   return /^(?:(?:render|generation|request) failed|(?:server|internal|http) error)\b/.test(reason);
 }
 
-function isDocumentText(text: string, prompt = false) {
-  return !!text && !/^(?:<!doctype|<html\b|<error\b)/i.test(text) && !isFailureHeading(text, prompt ? 'prompt' : 'output');
+function isDocumentText(text: string, field: 'output' | 'prompt' | 'promptEntry' = 'output') {
+  // Array entries retain strict HTTP checks outside the scene title exception.
+  if (field !== 'output' && isScenePrompt(text)) return true;
+  return !!text && !/^(?:<!doctype|<html\b|<error\b)/i.test(text) && !isFailureHeading(text, field === 'prompt' ? 'prompt' : 'output');
 }
 
 // Without a MIME type, require complete cues before skipping an extensionless download.
@@ -592,10 +595,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
         return text.startsWith('"') || Number.isFinite(JSON.parse(text));
       }
     }
-    const validJson = (value: unknown) => {
-      if (prompt && typeof value === 'string') return !value.trim() || isDocumentText(value.trim(), true);
-      return isJsonStreamNumber(name, value) ?? isMetadata(value);
-    };
+    const validJson = (value: unknown) => isJsonStreamNumber(name, value) ?? isMetadata(value, 0, prompt);
     if (generic && !json && /^(?:WEBVTT\b|\d+[\r\n]|\d{2,}:)/.test(text) && text.includes('-->')) return isSubtitleDocument(text);
     if (!json && ((prompt && (generic || plain)) || (plain && text.startsWith('[')))) {
       // Quoted dialogue and weighted prompts can start like JSON. Keep actual
@@ -610,7 +610,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
           const syntax = text.replace(/"(?:[^"\\\r\n]|\\.)*"/g, '""');
           if (/\{\s*""\s*:/.test(syntax) || !/^(?:\[\s*)?\{[^|\r\n]*\|[^\r\n]*\}/.test(syntax)) return false;
         }
-        return isDocumentText(text, prompt);
+        return isDocumentText(text, prompt ? 'prompt' : 'output');
       }
     }
     // Plain text can hold a dynamic prompt like {red|blue} or a JSON array of shots.

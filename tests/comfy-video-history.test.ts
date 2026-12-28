@@ -563,13 +563,113 @@ for (const engine of ['comfyui', 'freevideo']) {
     }
   });
 
+  it(engine + ' never compacts a retry around an ambiguous prompt heading', async t => {
+    const { files, clips, save, read } = await videoBatch(t, engine);
+    await save();
+    assert.deepEqual(await read(), clips);
+    const retry = files.map((file, i) => ({ ...file, clip: clip(i + 7) }));
+    files.splice(0, files.length, ...retry);
+    for (const slot of [0, 1, 2]) {
+      for (const message of [
+        "Gone: The requested item couldn't be found", "Gone: The requested video can't be found.",
+        'Gone: The remote host closed the connection.', 'Conflict: An upload already in progress',
+        'Gone: The requested video can’t be found', 'Conflict: two batches pending',
+        'Gone: the download expired at midnight', 'Conflict: two uploads face a conflict',
+        'Gone: a previously unseen condition', 'Conflict: the other job won',
+        'Gone: a short film could not be retrieved', 'Conflict: two soldiers face each other\nretry later',
+      ]) {
+        for (const [filename, header, body] of [
+          ['prompt', 'text/plain', message],
+          ['negative_prompt.txt', 'application/octet-stream', JSON.stringify(message)],
+          ['positive_prompt.json', 'application/json', JSON.stringify(['Gone: a short film', message])],
+        ]) {
+          files[slot] = { filename, header, status: 200, clip: Buffer.from(body) };
+          await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, body);
+          assert.deepEqual(await read(), clips);
+        }
+      }
+      files[slot] = { ...retry[slot], status: 502 };
+      await assert.rejects(save(), /HTTP 502/);
+      assert.deepEqual(await read(), clips);
+      files[slot] = retry[slot];
+    }
+    await save();
+    assert.deepEqual(await read(), retry.map(file => file.clip));
+  });
+
+  it(engine + ' preserves saved clips on prompt diagnostics during a retry', async t => {
+    const { files, clips, save, read } = await videoBatch(t, engine);
+    await save();
+    assert.deepEqual(await read(), clips);
+    const original = files[1];
+    files[0] = { ...files[0], clip: clip(7) };
+    files[2] = { ...files[2], clip: clip(9) };
+    for (const message of [
+      'Conflict: file already exists: /clips/take.mp4',
+      'Conflict: file already exists at /clips/take.mp4',
+      'Gone: resource is no longer available',
+      'Gone: missing file: /clips/take.mp4', 'Gone: Missing file "take.mp4"',
+      'Conflict: File exists: /clips/take.mp4', 'Conflict: file exists',
+      'Gone: missing clip C:\\clips\\take 2.mp4', 'Gone: missing file take.mp4',
+      'Conflict: File exists at /clips/take.mp4', 'Gone: missing output: ./take.mp4',
+      'Conflict: File "take 2.mp4" already exists', 'Conflict: File\texists: ./take.mp4',
+      'Conflict: output file already exists: /clips/take.mp4',
+      "Conflict: EEXIST: file already exists, open '/clips/take.mp4'",
+      'Conflict: [Errno 17] File exists: /clips/take.mp4',
+      'Gone: output file not found at /clips/take.mp4', 'Gone: download URL expired',
+      'Gone: link expired', 'Gone: token expired', 'Conflict: remote version changed',
+      'Gone: the requested resource is no longer available', 'Gone: the download link expired',
+      'Conflict: an output file already exists', 'Conflict: two writes failed',
+      'Gone: The operation was aborted', 'Gone: the operation was canceled',
+      'Gone: the content has been moved', 'Gone: the requested item could not be found',
+      'Gone: the asset is inaccessible',
+      'Gone: a short film\nHTTP 503 Backend fetch failed', 'Gone: a short film /clips/take.mp4',
+      'Gone: file not found at C:\\clips\\take.mp4',
+      'Gone: C:\\clips\\take.mp4', 'Gone: "/clips/take 2.mp4"',
+      'Conflict: version mismatch (expected v2)', 'Conflict: version mismatch: expected v2, got v1',
+    ]) {
+      for (const [filename, header, body] of [
+        ['prompt', 'text/plain', message],
+        ['negative_prompt.json', 'application/json', JSON.stringify(message)],
+        ['prompt.json', 'application/json', JSON.stringify(['Gone: a short film', message])],
+      ]) {
+        files[1] = { filename, header, status: 200, clip: Buffer.from(body) };
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, message);
+        assert.deepEqual(await read(), clips);
+      }
+    }
+    for (const entries of [
+      ['Gone: a short film', 'HTTP 503 Backend fetch failed'],
+      ['HTTP 503 Backend fetch failed'], ['HTTP 500 Something went wrong'],
+      ['HTTP 500 Something went wrong', 'Conflict: two soldiers face each other'],
+      ['  HTTP 503 Backend fetch failed  ', 'Gone: a short film'],
+      ['Gone: a short film', { message: 'HTTP 503 Backend fetch failed' }],
+      ['Gone: a short film', ['Conflict: An upload already in progress']], [['HTTP 503 Backend fetch failed']],
+      ['Conflict: two soldiers face each other', { response: { detail: 'Gone: a short film' } }],
+    ]) {
+      const body = JSON.stringify(entries);
+      for (const [filename, header] of [['prompt.json', 'application/json'], ['positive_prompt', 'text/plain']]) {
+        files[1] = { filename, header, status: 200, clip: Buffer.from(body) };
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, body);
+        assert.deepEqual(await read(), clips);
+      }
+    }
+    files[1] = { ...original, clip: clip(8) };
+    await save();
+    assert.deepEqual(await read(), [7, 8, 9].map(clip));
+  });
+
   it(engine + ' keeps scene descriptions and JSON stream counts outside video slots', async t => {
     const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
     const counts = ['nb_frames', 'nb_read_frames', 'nb_read_packets'];
     const prompts = ['...', 'Not Found on a billboard', 'Access denied on a neon sign',
+      'Conflict: two soldiers face each other', 'Gone: a short film',
+      'Gone: the resourceful explorer', 'Conflict: "two sides" on a poster',
+      'Gone: an empty station at dusk', 'Conflict: three friends face a storm',
       'CanceledError: canceled on a monitor', 'AxiosError: stream has been aborted on a sign',
       'AxiosError: timeout of 1000ms exceeded on a placard', 'HTTP 404 on a billboard',
       'HTTP 404 Not Found on a poster', 'HTTP 500 error on a monitor',
+      'HTTP 404 Not Found - File not found on a poster',
       'HTTP 404 Not Found — a short film', 'HTTP 503 Service Unavailable – last train home',
       'HTTP 404 Not Found — Missing the last train', 'HTTP 403 Forbidden - 失落的城市', 'HTTP 500 Internal Server Error — a story in two parts',
       'AxiosError: maxContentLength size of 32 exceeded on a monitor', 'SocketError: other side closed on a sign'];
@@ -581,6 +681,8 @@ for (const engine of ['comfyui', 'freevideo']) {
         [name + '.json', '"500"', 'application/octet-stream']]),
       ['nb_frames', '5e2', 'application/json'], ['nb_read_frames', '500.0', 'application/json'],
       ['prompt', '{"code":"ERR_BAD_RESPONSE","seed":500}', 'application/json'],
+      ['prompt.json', '["Conflict: two soldiers face each other","Gone: a short film"]', 'application/json'],
+      ['prompt.json', '[["Gone: a silent movie"],["Conflict: two rivals meet each other"]]', 'application/json'],
     ]) {
       await reset();
       files[1] = { filename, header, clip: Buffer.from(value) };
@@ -606,6 +708,10 @@ for (const engine of ['comfyui', 'freevideo']) {
     const { files, save, previous, read, reset } = await videoBatch(t, engine);
     await reset();
     for (const text of ['HTTP 404', 'HTTP 404 Not Found', 'HTTP 500 error', 'HTTP 502: failed',
+      'Conflict', 'Gone:', '409 Conflict: version mismatch', 'HTTP 410 Gone: a short film',
+      'Conflict: request-id: 123', 'Gone: /clips/take.mp4', 'Gone: File not found',
+      'Conflict: HTTP 409', 'Gone: Failed to download video',
+      'Conflict: version mismatch', 'Conflict: file already exists', 'Gone: resource no longer available',
       'HTTP 404 - File not found', 'HTTP 404 Not Found on this server.', 'HTTP/1.1 503 Service Unavailable',
       'HTTP 500 Internal Server Error (expired)', 'HTTP 404 Not Found - file missing',
       'HTTP 404 Not Found — missing clip', 'HTTP 403 Forbidden – access denied',
