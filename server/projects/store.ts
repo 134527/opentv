@@ -33,7 +33,6 @@ import type {
   AssetCategory,
   AssetItem,
   AssetKind,
-  AssetRole,
   AssetRecoveryStatus,
   CanvasDocument,
   CanvasEdge,
@@ -48,6 +47,7 @@ import type {
   ProjectAdaptationMeta,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { publishOrDeferCover, type SaveAssetBufferOptions } from './asset-save.ts';
 import { removeAssetThumbnails } from '../media/thumbnails.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
 import { probeImageBufferDimensions, probeImageFileDimensions } from '../media/image-dimensions.ts';
@@ -272,24 +272,7 @@ function hasDimensions({ width, height }: { width?: number; height?: number }) {
     typeof height === 'number' && Number.isFinite(height) && height > 0;
 }
 
-export interface SaveAssetBufferOptions {
-  imageOrigin?: AssetItem['imageOrigin'];
-  signal?: AbortSignal;
-  buffer: Buffer;
-  filename: string;
-  kind?: AssetKind;
-  category?: AssetCategory;
-  role?: AssetRole;
-  mimeType?: string;
-  canvasId?: string;
-  nodeId?: string;
-  model?: string;
-  prompt?: string;
-  source?: 'generated' | 'uploaded' | 'local';
-  width?: number;
-  height?: number;
-  durationSec?: number;
-}
+export type { SaveAssetBufferOptions } from './asset-save.ts';
 
 import { CANVAS_REVISION_PATTERN, CanvasRevisionConflictError, computeCanvasRevision, type CanvasWriteOptions } from './canvas-revision.ts';
 export { CANVAS_REVISION_PATTERN, CanvasRevisionConflictError, computeCanvasRevision, type CanvasWriteOptions };
@@ -650,9 +633,11 @@ export class ProjectStore {
     projectId: string,
     patch: Partial<Pick<ProjectMetadata, 'name' | 'description' | 'kind' | 'aspectRatio' | 'activeCanvasId' |
       'coverAssetPath' | 'entities' | 'tags' | 'sourceTemplateId'>>,
+    options?: { onlyIfNoCover?: boolean },
   ): Promise<ProjectMetadata> {
     return this.withMetadataWrite(projectId, async () => {
       const project = await this.getProject(projectId);
+      if (options?.onlyIfNoCover && project.coverAssetPath) return project;
       const updated: ProjectMetadata = {
         ...project,
         ...patch,
@@ -1643,7 +1628,8 @@ export class ProjectStore {
       index[item.relativePath] = item;
     });
 
-    await this.ensureProjectCover(project, kind, relativePath, absPath, opts.signal);
+    const publish = () => this.ensureProjectCover(project, kind, relativePath, absPath, opts.signal);
+    await publishOrDeferCover(opts.deferCover, publish);
 
     return item;
   }
@@ -1661,7 +1647,7 @@ export class ProjectStore {
       const latest = await this.getProject(project.id);
       if (latest.coverAssetPath) return;
       if (kind === 'image') {
-        await this.updateProject(project.id, { coverAssetPath: relativePath });
+        await this.updateProject(project.id, { coverAssetPath: relativePath }, { onlyIfNoCover: true });
         return;
       }
       const rawStem = path.parse(relativePath).name.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'video';
@@ -1680,7 +1666,7 @@ export class ProjectStore {
   async importAssetFile(
     projectId: string,
     sourceAbsPath: string,
-    opts: Omit<SaveAssetBufferOptions, 'buffer'> & { deferCover?: (publish: () => Promise<void>) => void },
+    opts: Omit<SaveAssetBufferOptions, 'buffer'>,
     opened?: { handle: FileHandle; signal: AbortSignal },
   ): Promise<AssetItem> {
     const project = await this.getProject(projectId);
@@ -1764,8 +1750,7 @@ export class ProjectStore {
     await this.updateAssetIndex(project, index => commitImportedAsset(index, item.relativePath, item, absPath, signal));
 
     const publish = () => this.ensureProjectCover(project, kind, relativePath, absPath, signal);
-    if (opts.deferCover) opts.deferCover(publish);
-    else await publish();
+    await publishOrDeferCover(opts.deferCover, publish);
     return item;
   }
 

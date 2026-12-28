@@ -78,3 +78,13 @@ export function comfyOutputMime(buffer: Buffer, header: string | null, filename:
   if (isTransportStream(buffer)) return 'video/mp2t';
   return label;
 }
+
+const tensorSidecars = new Set(['.pt', '.pth', '.ckpt', '.pkl']);
+
+/** A completed torch.save zip or binary pickle saved beside video clips. */
+export function isTensorSidecar(buffer: Buffer, filename: string) {
+  const ext = /\.[^.\\/]+$/.exec(filename.toLowerCase())?.[0] ?? '';
+  if (!tensorSidecars.has(ext)) return false;
+  if (buffer.length >= 4 && buffer.toString('latin1', 0, 4) === 'PK\x03\x04') return true;
+  return buffer.length >= 2 && buffer[0] === 0x80 && buffer[1]! >= 2 && buffer[1]! <= 5;
+}

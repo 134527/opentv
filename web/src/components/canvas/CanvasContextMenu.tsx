@@ -30,6 +30,7 @@ export type CanvasContextMenuTarget =
       screenY: number;
       nodeId: string;
       nodeLabel: string;
+      canSplitGrid?: boolean;
       isStale?: boolean;
       runDisabledReason?: string;
       runFromNodeDisabledReason?: string;
@@ -53,6 +54,7 @@ export interface CanvasContextMenuProps {
   onRunNode: (nodeId: string) => void;
   onRunFromNode: (nodeId: string) => void;
   onBranchNode: (nodeId: string) => void;
+  onSplitGridNode?: (nodeId: string, rows: number, cols: number) => void;
   onDuplicateNode: () => void;
   onCopyNode: () => void;
   onDeleteNode: () => void;
@@ -86,6 +88,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
   onRunNode,
   onRunFromNode,
   onBranchNode,
+  onSplitGridNode,
   onDuplicateNode,
   onCopyNode,
   onDeleteNode,
@@ -143,7 +146,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
     target.kind === 'pane'
       ? 340 + (hasClipboard ? 32 : 0) + (showBatchRegenerate ? 32 : 0)
       : target.kind === 'node'
-        ? 250
+        ? 250 + (target.canSplitGrid && onSplitGridNode ? 64 : 0)
         : target.kind === 'group' ? 162 : 84;
 
   const left = Math.min(Math.max(12, target.screenX), Math.max(12, stageWidth - 240));
@@ -310,6 +313,34 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             </span>
           </Button>
 
+          {target.canSplitGrid && onSplitGridNode && (
+            <>
+              <Button
+                type="button"
+                role="menuitem"
+                variant="plain"
+                className="otv-ctx-item"
+                onClick={() => runAndClose(() => onSplitGridNode(target.nodeId, 2, 2))}
+              >
+                <span className="otv-ctx-item-main">
+                  <RiLayoutGridLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+                  <span>{workspace.splitGrid2x2}</span>
+                </span>
+              </Button>
+              <Button
+                type="button"
+                role="menuitem"
+                variant="plain"
+                className="otv-ctx-item"
+                onClick={() => runAndClose(() => onSplitGridNode(target.nodeId, 3, 3))}
+              >
+                <span className="otv-ctx-item-main">
+                  <RiLayoutGridLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+                  <span>{workspace.splitGrid3x3}</span>
+                </span>
+              </Button>
+            </>
+          )}
         </>
       )}
 
