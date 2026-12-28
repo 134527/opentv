@@ -2,12 +2,33 @@ import { lockedReferenceImages } from '../../shared/canvas-inputs.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import type { CanvasDocument, CanvasNode, StoryEntity } from '../../shared/types.ts';
 import { ImageLimitError } from '../providers/errors.ts';
+import { isAssetAccessFailure } from '../media/asset-access.ts';
 
 const limitCodes = new Set(['video_ref_unsupported', 'video_ref_single_image', 'video_frame_reference_conflict']);
 
 /** Errors that no retry or upstream result can clear, because the model never accepts this many images. */
-export const isImageLimit = (error: unknown): error is Error => error instanceof ImageLimitError ||
+const isImageLimit = (error: unknown): error is Error => error instanceof ImageLimitError ||
   (error instanceof NodeValidationError && limitCodes.has(error.code ?? ''));
+
+/** A bad frame can be replaced before execution, but it still occupies a slot in the planned request. */
+export class BranchPreflight {
+  private mediaError?: NodeValidationError;
+
+  deferFrameError(error: unknown, mode?: string) {
+    if ((mode !== 'first-last-frame' && mode !== 'image-to-video') || !(error instanceof NodeValidationError) ||
+      isAssetAccessFailure(error) || (error.code !== 'media_input_corrupt' && error.code !== 'media_input_empty')) throw error;
+    this.mediaError = error;
+  }
+
+  async check(checkInputs: () => Promise<void>) {
+    try {
+      await checkInputs();
+    } catch (error) {
+      // Other failures may clear before the node's turn, so report them then.
+      if (isImageLimit(error)) return this.mediaError ?? error;
+    }
+  }
+}
 
 /**
  * Work can be skipped only when wires are the only dependencies. Locked character images reach other nodes

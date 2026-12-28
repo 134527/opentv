@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { normalize } from 'node:path';
 import { test } from 'node:test';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
-import { VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { formatMediaInputDiagnostics } from '../shared/node-validation.ts';
+import { makeValidPng, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createTv104Fixture, PLUS_MEDIA_MODELS } from './helpers/opendesign-workspace-fixture.ts';
 
 for (const [source, batchCount, atlas] of [
@@ -89,5 +90,80 @@ for (const [source, batchCount, atlas] of [
     }
     assert.equal(state.videoSubmissions.length, atlas === 'configured' ? 0 : 1);
     assert.equal(state.atlasSubmissions, atlas === 'configured' ? 1 : 0);
+  });
+}
+
+for (const scenario of ['exclusive', 'shared', 'fail-fast', 'valid pair', 'within limit'] as const) {
+  test(`OpenDesign checks catalog limits with a saved first frame (${scenario})`, async t => {
+    const { studio, state } = await createTv104Fixture(t);
+    const { store, providers, executor } = studio;
+    const valid = scenario === 'valid pair';
+    const shared = scenario === 'shared';
+    const batchCount = valid || scenario === 'within limit' ? 1 : 4;
+    const providerId = 'opendesign-account';
+    state.plusModels = PLUS_MEDIA_MODELS.map(model => model.model === 'magi-2'
+      ? { ...model, model: 'frame-pair', capabilities: { ...model.capabilities, max_input_images: 2 } }
+      : model.model === 'happywan-lite' ? { ...model, model: 'wide', capabilities: { ...model.capabilities, max_input_images: 4 } } : model);
+    await providers.setActiveOpenDesignWorkspace('ws_plus');
+    const { project, canvas } = await store.createProject({ name: 'Saved first frame' });
+    const ids = [project.id, canvas.id] as const;
+    const saved = await store.saveAssetBuffer(project.id, {
+      filename: 'start.png', kind: 'image', buffer: valid ? VALID_PNG_BUFFER : Buffer.from('corrupt image'),
+    });
+    await store.addNode(...ids, { id: 'start', type: 'image', data: { label: 'Start', status: 'completed', outputAssets: [saved] } });
+    await store.addNode(...ids, { id: 'batch', type: 'image', data: {
+      label: 'Batch', prompt: 'waves', providerId, model: 'opendesign:nano-banana-3', mode: 'text-to-image', batchCount,
+    } });
+    await store.addNode(...ids, { id: 'pair', type: 'video', data: {
+      label: 'Pair', prompt: 'waves', providerId, model: 'opendesign:frame-pair', mode: 'first-last-frame',
+    } });
+    await store.connectNodes(...ids, { source: 'batch', target: 'pair', targetHandle: 'last_frame' });
+    await store.connectNodes(...ids, { source: 'start', target: 'pair', targetHandle: 'first_frame' });
+    const nodeIds = ['batch', 'pair'];
+    if (shared) {
+      await store.addNode(...ids, { id: 'wide', type: 'video', data: {
+        label: 'Wide', prompt: 'sea', providerId, model: 'opendesign:wide', mode: 'reference-to-video',
+      } });
+      await store.connectNodes(...ids, { source: 'batch', target: 'wide', targetHandle: 'ref_image' });
+      nodeIds.push('wide');
+    }
+    let count = 0;
+    const image = t.mock.method(providers, 'generateImage', async () => ({
+      providerId, modelId: 'opendesign:nano-banana-3', outputs: [{ buffer: makeValidPng(++count), mimeType: 'image/png' }],
+    }));
+    const video = t.mock.method(providers, 'generateVideo');
+    const run = executor.runWorkflow(...ids, { nodeIds, stopOnError: scenario === 'fail-fast' });
+    if (scenario === 'fail-fast') {
+      await assert.rejects(run, { code: 'media_input_corrupt' });
+      assert.equal(image.mock.callCount(), 0);
+      assert.equal(video.mock.callCount(), 0);
+      return;
+    }
+    const { canvas: result, job } = await run;
+    const outputs = result.nodes.find(node => node.id === 'batch')!.data.outputAssets ?? [];
+    assert.equal(job.status, valid ? 'completed' : 'error');
+    const expected = scenario === 'exclusive' ? 0 : batchCount;
+    assert.equal(image.mock.callCount(), expected);
+    assert.equal(outputs.length, expected);
+    if (!valid) {
+      const { message } = formatMediaInputDiagnostics([
+        { kind: 'image', relativePath: saved.relativePath, name: 'start.png', reason: 'corrupt' },
+      ]);
+      assert.ok(job.error?.includes(message), job.error);
+      if (scenario === 'exclusive') {
+        assert.equal(result.nodes.find(node => node.id === 'pair')!.data.errorMessage, message);
+        assert.equal(job.nodeFailures?.find(failure => failure.nodeId === 'batch')?.reason, 'skipped');
+      }
+    }
+    assert.equal(video.mock.callCount(), valid || shared ? 1 : 0);
+    if (valid) {
+      const [request] = video.mock.calls[0].arguments;
+      assert.ok(String(request.image).endsWith(normalize(saved.relativePath)));
+      assert.ok(String(request.lastImage).endsWith(normalize(outputs[0].relativePath)));
+    } else if (shared) {
+      const [request] = video.mock.calls[0].arguments;
+      assert.deepEqual(request.referenceImages, await Promise.all(outputs.map(asset =>
+        store.resolveAssetAbsolutePath(project.id, asset.relativePath))));
+    }
   });
 }
