@@ -122,6 +122,8 @@ export class TurnGuard {
   private structuralRevision?: string;
   private nonTransientRevision?: string;
   private layoutDrifted = false;
+  private needsCanvasRead = false;
+  private partialSaveCount = 0;
   private closed = false;
   private readonly signal?: AbortSignal;
   private readonly stoppedGate = Promise.withResolvers<void>();
@@ -345,10 +347,28 @@ export class TurnGuard {
         throw new Error('Job is outside this turn.');
       }
     }
+    // Capture before any wait so a later read cannot release an older request.
+    const partialSaveCount = this.partialSaveCount;
+    const needsCanvasRead = this.needsCanvasRead;
     if (readTools.has(name)) {
       await this.checkLogin?.();
       this.assertActive();
-      return run();
+      const result = await run();
+      if (name === 'get_canvas' && needsCanvasRead && partialSaveCount === this.partialSaveCount) {
+        const read = result as { canvas?: CanvasDocument; id?: string; revision?: string };
+        let canvas = read?.canvas;
+        // Native get_canvas summarizes nodes, so check its revision against the stored document.
+        if (!canvas && read?.id === b.canvasId && read.revision) {
+          canvas = await store.getCanvas(b.projectId, b.canvasId);
+          this.assertActive();
+          if (partialSaveCount !== this.partialSaveCount || canvas.revision !== read.revision) return result;
+        }
+        if (canvas?.projectId === b.projectId && canvas.id === b.canvasId && canvas.revision &&
+            (canvas.revision === b.revision || computeStructuralCanvasRevision(canvas) === this.structuralRevision)) {
+          this.needsCanvasRead = false;
+        }
+      }
+      return result;
     }
     if (b.mode === 'plan' || (b.mode === 'canvas-only' && executeTools.has(name))) {
       throw new Error('Tool disabled in ' + b.mode + ' mode: ' + name);
@@ -418,6 +438,9 @@ export class TurnGuard {
           this.nonTransientRevision = computeStructuralCanvasRevision(canvas, { ignoreLayout: false });
         }
       }
+      if (needsCanvasRead || partialSaveCount !== this.partialSaveCount) {
+        throw new CanvasRevisionConflictError(String(args.expectedRevision ?? b.revision), b.revision);
+      }
       if (layoutMutation && this.layoutDrifted && args.expectedRevision !== b.revision) {
         if (args.expectedRevision === undefined) {
           this.markRevisionConflict(b.revision);
@@ -447,7 +470,16 @@ export class TurnGuard {
       let result: T;
       let committedCanvas: CanvasDocument | undefined;
       try {
-        result = await run(canvas => { committedCanvas = canvas; });
+        result = await store.withPartialCanvasSave(
+          () => run(canvas => { committedCanvas = canvas; }),
+          saved => {
+            if (saved.projectId !== b.projectId || saved.id !== b.canvasId) return;
+            if (!layoutMutation && existingNodeLayoutChanged(canvas, saved)) this.layoutDrifted = true;
+            this.recordCommit(saved.revision, saved);
+            this.partialSaveCount++;
+            this.needsCanvasRead = true;
+          },
+        );
       } catch (err) {
         if (err instanceof CanvasRevisionConflictError && !err.turnLocked) {
           // Never treat paid/execution tools as safely retryable after run() has started.

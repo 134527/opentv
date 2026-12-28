@@ -4,7 +4,7 @@ import type { CanvasDocument, CanvasNode, StoryEntity } from '../../shared/types
 import { ImageLimitError } from '../providers/errors.ts';
 import { isAssetAccessFailure } from '../media/asset-access.ts';
 
-const limitCodes = new Set(['video_ref_unsupported', 'video_ref_single_image', 'video_frame_reference_conflict']);
+const limitCodes = new Set(['video_ref_unsupported', 'video_ref_single_image', 'video_ref_slot_limit', 'video_frame_reference_conflict']);
 
 /** Errors that no retry or upstream result can clear, because the model never accepts this many images. */
 const isImageLimit = (error: unknown): error is Error => error instanceof ImageLimitError ||
