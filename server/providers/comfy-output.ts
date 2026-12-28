@@ -6,6 +6,7 @@ import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import { isVideoErrorDocument } from './local-video-output.ts';
 import { invalidLocalImage, localOutputImageMime } from './local-image-output.ts';
+import { fetchLocalOutput, hasCompleteRange } from './local-output-download.ts';
 
 // Both validation details and execution tracebacks can contain inputs. The canvas saves this message.
 function numericNodeId(id: unknown): id is string | number {
@@ -123,8 +124,8 @@ export function extractComfyOutputs(
         const key = `${item.type || 'output'}\0${item.subfolder || ''}\0${item.filename}`;
         const first = found.get(key);
         if (!first) found.set(key, item);
-        // Keep the original position even if only a later reference identifies the clip.
-        else if (!preferImages && isVideoMime(item.format) && !isVideoMime(first.format)) {
+        // Keep the original position and prefer explicit video evidence over sidecar labels.
+        else if (!preferImages && formatPriority(item.format) > formatPriority(first.format)) {
           found.set(key, { ...first, format: item.format });
         }
       }
@@ -203,18 +204,49 @@ function isVideoMime(format: unknown) {
   return typeof format === 'string' && /^(?:video\/|image\/gif$)/i.test(format.split(';')[0].trim());
 }
 
-function declaresVideo({ filename, format }: ComfyHistoryOutputItem, header: string | null) {
+function isAudioMime(format: unknown) {
+  return typeof format === 'string' && /^audio\//i.test(format.trim());
+}
+
+function isTypeScriptMime(format: unknown) {
+  return typeof format === 'string' && /^(?:text|application)\/(?:x-)?typescript$/i.test(format.split(';')[0].trim());
+}
+
+function formatPriority(format: unknown) {
+  return isVideoMime(format) ? 3 : isAudioMime(format) ? 2 : isTypeScriptMime(format) ? 1 : 0;
+}
+
+function declaresVideo({ filename, format }: ComfyHistoryOutputItem, header: string | null, hasBody = false) {
   if (isVideoMime(format) || isVideoMime(header)) return true;
   // A .ts sidecar can be TypeScript. Explicit video metadata still protects failed clips.
-  if (/\.ts$/i.test(filename) && [format, header].some(value => typeof value === 'string'
-    && /^(?:text\/plain|(?:text|application)\/(?:x-)?typescript)$/i.test(value.split(';')[0].trim()))) return false;
+  if (/\.ts$/i.test(filename) && [format, header].some(value => isTypeScriptMime(value)
+    || (hasBody && typeof value === 'string' && /^text\/plain$/i.test(value.split(';')[0].trim())))) return false;
   return /\.gif$/i.test(filename) || hasVideoExtension(filename.trim());
+}
+
+function couldBeVideo(item: ComfyHistoryOutputItem, header: string | null) {
+  if (declaresVideo(item, header)) return true;
+  return !mediaKind(item) && !hasMediaExtension(item.filename)
+    && !extraSidecars.has(path.extname(item.filename).toLowerCase()) && !isAudioMime(header);
+}
+
+export async function downloadComfyOutput(sourceUrl: string, init: RequestInit) {
+  const response = await fetchLocalOutput(sourceUrl, init);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw localResponseError(response.status, `Failed to download local output (HTTP ${response.status})`, 'output');
+  }
+  const header = response.headers.get('content-type');
+  const buffer = Buffer.from(await response.arrayBuffer());
+  return { buffer, header, sourceUrl, status: response.status, complete: hasCompleteRange(response, buffer.length) };
 }
 
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
 export async function collectComfyOutputs(
   items: ComfyHistoryOutputItem[], image: boolean, signal: AbortSignal | undefined,
-  download: (item: ComfyHistoryOutputItem) => Promise<{ buffer: Buffer; header: string | null; sourceUrl: string; status: number }>,
+  download: (item: ComfyHistoryOutputItem) => Promise<{
+    buffer: Buffer; header: string | null; sourceUrl: string; status: number; complete?: boolean;
+  }>,
 ) {
   const saved = items.filter(item => item.type !== 'input' && item.type !== 'temp');
   const previews = items.filter(item => item.type === 'temp');
@@ -233,17 +265,29 @@ export async function collectComfyOutputs(
         if (!(error instanceof Error)) throw error;
         if (batch === previews) previewError ??= error;
         else downloadError ??= error;
-        if (checkImageSlot) missingOutput ??= error;
+        if (checkImageSlot || (!image && batch === saved && couldBeVideo(item, null))) missingOutput ??= error;
         continue;
       }
       const { buffer, header, sourceUrl, status } = file;
-      const expectedClip = !image && declaresVideo(item, header);
-      // An empty HTTP 200 can be a placeholder. Never substitute a later clip or preview for a 204/205.
-      if (expectedClip && (status === 204 || status === 205)) {
+      const expectedClip = !image && declaresVideo(item, header, buffer.length > 0);
+      if (file.complete === false) {
+        const error = Object.assign(new Error('Incomplete local output download'), { code: 'LOCAL_OUTPUT_INVALID' });
+        if (batch === saved && (image ? checkImageSlot : couldBeVideo(item, header))) throw error;
+        if (batch === previews) previewError ??= error;
+        else invalidOutput ??= error;
+        continue;
+      }
+      const mimeType = image ? localOutputImageMime(buffer) : matchingComfyMime(buffer, header, filename);
+      // MPEG pack and packet headers identify the container, which can carry audio alone.
+      const audioStream = (mimeType === 'video/mpeg' || mimeType === 'video/mp2t')
+        && (isAudioMime(item.format) || isAudioMime(header));
+      // A history audio track may itself have a .ts or .mpeg name.
+      if (audioStream && (!expectedClip || (isAudioMime(item.format) && !isVideoMime(header)))) continue;
+      // An empty HTTP 200 can be a placeholder. Never substitute a later clip or preview for a failed slot.
+      if (expectedClip && (status === 204 || status === 205 || audioStream)) {
         throw Object.assign(new Error('Local generation completed without usable video output'), { code: 'LOCAL_OUTPUT_INVALID' });
       }
       const failedClip = expectedClip && isText(buffer);
-      const mimeType = image ? localOutputImageMime(buffer) : matchingComfyMime(buffer, header, filename);
       if (mimeType && !failedClip) {
         outputs.push({ buffer, mimeType, sourceUrl });
         continue;

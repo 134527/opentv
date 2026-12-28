@@ -40,6 +40,7 @@ import {
   comfyPromptNodeLabel,
   extractComfyOutputs,
   collectComfyOutputs,
+  downloadComfyOutput,
   readComfyHistoryEntry,
 } from './comfy-output.ts';
 import { localVideoJobState } from './local-video-job.ts';
@@ -500,17 +501,11 @@ async function runComfyPromptAndDownload(opts: {
       type: item.type || 'output',
     });
     const sourceUrl = `${opts.baseUrl}/view?${qs.toString()}`;
-    const viewRes = await fetch(sourceUrl, {
+    return downloadComfyOutput(sourceUrl, {
       method: 'GET',
       headers: buildAuthHeaders(opts.apiKey),
       signal: withTimeout(opts.signal, 120_000),
     });
-    if (!viewRes.ok) {
-      await viewRes.body?.cancel();
-      throw localResponseError(viewRes.status, `Failed to download local output (HTTP ${viewRes.status})`, 'output');
-    }
-    const header = viewRes.headers.get('content-type');
-    return { buffer: Buffer.from(await viewRes.arrayBuffer()), header, sourceUrl, status: viewRes.status };
   });
   await opts.onProgress?.('Local generation complete');
   return { outputs, predictionId: promptId };

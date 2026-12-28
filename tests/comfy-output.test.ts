@@ -5,6 +5,7 @@ import { ProviderService } from '../server/providers/store.ts';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { gzipSync } from 'node:zlib';
 import { it, beforeEach, type TestContext } from 'node:test';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
@@ -14,7 +15,7 @@ import { formatUserError } from '../web/src/utils/errorDisplay.ts';
 import { localMediaMessage } from '../web/src/i18n/local-media.ts';
 import { classifyTrackingError } from '../shared/tracking-config.ts';
 import { operationFailure } from '../server/workflows/http-jobs.ts';
-import { gif, jpeg, localErrorPages, mkv, mov, mpeg, transportStream, webm, webp } from './fixtures/local-output.ts';
+import { audioProgram, audioTransport, gif, jpeg, localErrorPages, mkv, mov, mpeg, transportStream, webm, webp } from './fixtures/local-output.ts';
 
 beforeEach(t => { if ('mock' in t) isolateLocalWorkflows(t); });
 
@@ -22,7 +23,7 @@ const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
 type Candidate = [
   filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated',
-  type?: string | null, format?: string,
+  type?: string | null, format?: string, headers?: Record<string, string>,
 ];
 
 async function workflow(t: TestContext, files: Candidate[], onView?: (filename: string) => void, duplicate = false) {
@@ -39,8 +40,10 @@ async function workflow(t: TestContext, files: Candidate[], onView?: (filename: 
     if (url.pathname === '/object_info') return res.end(JSON.stringify({ FreeVideoGenerate: {}, SaveVideo: {} }));
     if (url.pathname === '/object_info/MiniMaxH3ImageGenerate') return res.end(JSON.stringify({ MiniMaxH3ImageGenerate: {} }));
     if (url.pathname === '/view') {
-      const [filename, body, mime, status = 200] = files.find(([name]) => name === url.searchParams.get('filename'))!;
+      const [filename, body, mime, status = 200, , , headers] = files.find(([name]) => name === url.searchParams.get('filename'))!;
       onView?.(filename);
+      if (status === 206 && !headers) res.setHeader('Content-Range', `bytes 0-${body.length - 1}/${body.length}`);
+      for (const [key, value] of Object.entries(headers ?? {})) res.setHeader(key, value);
       if (status === 'disconnect') return res.destroy();
       if (status === 'truncated') {
         res.writeHead(200, { 'Content-Length': body.length + 1, Connection: 'close' });
@@ -415,6 +418,7 @@ async function savedClipBatch(t: TestContext, engine: string, status: number, ty
   if (first) {
     if (first.mime === 'image/gif') clips[0] = gif;
     if (first.filename === 'scene.mpeg') clips[0] = mpeg;
+    if (first.filename.endsWith('.ts')) clips[0] = transportStream(188);
     files[0] = [first.filename, clips[0], first.mime, status, type, first.formats?.[0]];
     if (first.formats) files.push([first.filename, clips[0], first.mime, status, type, first.formats[1]]);
   }
@@ -453,6 +457,7 @@ for (const engine of ['comfyui', 'freevideo']) {
         assert.deepEqual(await saved(), clips);
         // An empty file from a placeholder node is not a failed clip.
         files[0][1] = Buffer.alloc(0);
+        files[0][3] = 200;
         const result = await run();
         assert.deepEqual(result.outputs.map(o => o.savedPath), paths.slice(0, 2));
         assert.deepEqual(await readFile(paths[0]), clips[1]);
@@ -462,12 +467,77 @@ for (const engine of ['comfyui', 'freevideo']) {
 }
 
 for (const engine of ['comfyui', 'freevideo']) {
+  for (const [name, body, mime] of [
+    ['scene.mpeg', audioProgram, 'audio/mpeg'],
+    ['scene.ts', audioTransport, 'Audio/MP2T; codecs=mp2'],
+  ] as const) {
+    it(`${engine} preserves takes when an expected video returns audio-labeled MPEG in ${name}`, async t => {
+      const { previous, files, clips, run, saved } = await savedClipBatch(t, engine, 200, 'output',
+        { filename: name, formats: ['video/mpeg', undefined] });
+      files[0][1] = body;
+      files[0][2] = mime;
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(await saved(), previous);
+      files[0][1] = clips[0];
+      files[0][2] = 'application/octet-stream';
+      await run();
+      assert.deepEqual(await saved(), clips);
+    });
+  }
+
+  it(`${engine} preserves takes on an incomplete MPEG range and saves a complete retry`, async t => {
+    const { previous, files, clips, run, saved } = await savedClipBatch(t, engine, 200, 'output', { filename: 'scene.mpeg' });
+    files[0][1] = mpeg.subarray(0, 32);
+    files[0][3] = 206;
+    for (const range of ['bytes 0-31/' + mpeg.length, `bytes 0-${mpeg.length - 1}/${mpeg.length}`, 'bytes 0-31/*', undefined]) {
+      files[0][6] = range ? { 'Content-Range': range } : {};
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(await saved(), previous);
+    }
+    files[0][1] = mpeg;
+    files[0][6] = undefined;
+    await run();
+    assert.deepEqual(await saved(), clips);
+  });
+
+  it(`${engine} counts encoded bytes for a complete compressed MPEG range`, async t => {
+    const encoded = gzipSync(mpeg);
+    const opts = await workflow(t, [['scene.mpeg', encoded, undefined, 206, 'output', undefined, {
+      'Content-Encoding': 'gzip', 'Content-Range': `bytes 0-${encoded.length - 1}/${encoded.length}`,
+    }]]);
+    const result = await generateLocalVideo({ ...opts, notes: 'engine=' + engine });
+    assert.deepEqual(result.outputs.map(o => o.buffer), [mpeg]);
+  });
+
+  it(`${engine} preserves takes when a saved clip download is truncated`, async t => {
+    const { previous, files, clips, run, saved } = await savedClipBatch(t, engine, 200, 'output');
+    files[1][2] = undefined;
+    files[1][3] = 'truncated';
+    await assert.rejects(run());
+    assert.deepEqual(await saved(), previous);
+    files[1][3] = 200;
+    await run();
+    assert.deepEqual(await saved(), clips);
+  });
+
+  it(`${engine} skips MPEG audio sidecars labeled by history or response`, async t => {
+    const opts = await workflow(t, [
+      ['sound', audioProgram, 'audio/mpeg'],
+      ['track.ts', audioTransport, 'application/octet-stream'],
+      ['track.ts', audioTransport, undefined, 200, 'output', 'audio/mp2t'],
+      ['clip.mp4', mp4],
+    ]);
+    const result = await generateLocalVideo({ ...opts, notes: 'engine=' + engine });
+    assert.deepEqual(result.outputs.map(o => o.buffer), [mp4]);
+  });
+
   it(`${engine} skips TypeScript sidecars and keeps MPEG transport streams in order`, async t => {
     const source = Buffer.from('export const count = 2;');
     const ts = transportStream(188), m2ts = transportStream(192);
     const opts = await workflow(t, [
       ['code.ts', source, 'text/plain; charset=utf-8'],
       ['clip.ts', ts],
+      ['helpers.ts', source, 'application/octet-stream'],
       ['helpers.ts', source, 'application/octet-stream', 200, 'output', 'application/typescript'],
       ['clip.m2ts', m2ts, 'application/octet-stream'],
     ]);
@@ -493,6 +563,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       { filename: 'render', formats: ['video/mp4', undefined] },
       { filename: 'scene.mpeg' },
       { filename: 'scene.mpeg', mime: 'application/octet-stream' },
+      { filename: 'clip.ts', mime: 'text/plain' },
       { filename: 'animation', mime: 'image/gif' },
       { filename: '.mp4' },
     ] as const) {

@@ -14,6 +14,18 @@ export const mpeg = inflateSync(Buffer.from(
   'YGQAAsYdDBwMDgwgDv9/kFlb+/9/dmwAMhiFf7pqen/nPrvTK0gJyGdC4zMwhP//DVK4tVEeqkOo8gBIIYRiYJhOQP46fnlG' +
   'cbzy+9i+/x8Fo2AUjIJRMApGDgAAbLo8Rw==', 'base64'));
 
+// FFmpeg -f lavfi -i anullsrc=r=48000:cl=mono -frames:a 5 -c:a mp2 -b:a 64k -f mpeg / mpegts
+export const audioProgram = inflateSync(Buffer.from(
+  'eJxjYGDcpcjAyMDYwNjMwMC4m4ETyGBR+H/ggAKQe4ClVZGBOX7i/78uR5yVhAQFhbyAwgyrgOD3+31wVH3v3dvtZ2uubV2b' +
+  'HfVzffXdu9t+rp8F4sWbvq/eve2+6ecoEO/Z3vflZbef7csG8Wqu73337nbN9bMg3vpZ3/fevZ0/6+daEO9z3Pfdu3M/x5uC' +
+  'ePuy730vz92X/Qxk+PWzZFl1YdT9o+4fdf/QdT+wKNrHHML/fxSMglFATQAALQVK4Q==', 'base64'));
+export const audioTransport = inflateSync(Buffer.from(
+  'eJxzdxAUYHD6oMrAeJCB4T/jfwbGPw0iHkKMbG5uuQWp6ZzBqUVlmcmpBoblNc6n/g8u4O7AIMDAsIEX7HYGxg8MWhtZNg20' +
+  'o4gE7gFAtzNtEAK7/SHDBwZmEHG9zSVmoF1GGLg7MhiwBzAwVPPUgcL9AEtHQwOrIgP7jcT/f12OOCsJCQoKeSkApVYBwe/3' +
+  '++Co+t67t9vP1lzbujY76uf66rt3t/1cPwvEizd9X717233Tz1Eg3rO978vLbj/blw3i1Vzf++7d7ZrrZ0G89bO+7717O3/W' +
+  'z7Ug3ue477t3536ONwXx9mXf+16euy/7Gcjw62dxWeXOyCCI17oLg9cPQLcLEWXdIPQD0O3CJFk3iPwAdLsIWdYNAj8A3S5K' +
+  'KE8MVj8A3W5WyEDv0o3YkgR/qAEArs1Z8g==', 'base64'));
+
 export function transportStream(packet: 188 | 192) {
   const stream = Buffer.alloc(packet * 5, 0xff);
   for (let start = 0; start < stream.length; start += packet) {
