@@ -789,6 +789,7 @@ export interface AppState extends ConfirmationState {
 
   projectAssets: Record<string, AssetItem[]>;
   canvasMediaHealth: Record<string, MediaHealthMap>;
+  cachedTemplateVideos?: Record<string, ReadonlySet<string>>;
   allAssets: AssetItem[];
   userPresets: MaterialPreset[];
 
@@ -821,6 +822,7 @@ export interface AppState extends ConfirmationState {
   rejectedTurns: Record<string, AgentTurnInput & { shortfall?: boolean; movedFrom?: AgentTurnInput }>;
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
+  extractingFrames?: ReadonlySet<string>;
   focusNodeId: string | null;
   runInputFocus?: RunInputFocus;
   workflowErrors?: WorkflowErrors;
@@ -1447,29 +1449,6 @@ function createAppStore(
                 n.data.outputAssets?.length || n.data.stage3d?.cameras?.length),
           )),
     );
-  async function probeCanvasMediaHealth(
-    projectId: string,
-    canvasId: string,
-    doc: CanvasDocument | undefined,
-    timeoutMs: number,
-    postCanvas: boolean,
-  ): Promise<{ seq: number; health: MediaHealthMap | undefined }> {
-    const key = canvasKey(projectId, canvasId);
-    const seq = ++nextHealthSeq;
-    mediaHealthSeq.set(key, seq);
-    if (signal.aborted || (doc && !hasCanvasMediaRef(doc))) return { seq, health: {} };
-    try {
-      const health = await api.checkCanvasMediaHealth(
-        projectId,
-        canvasId,
-        postCanvas && doc ? { canvas: doc } : undefined,
-        AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-      );
-      return { seq, health };
-    } catch {
-      return { seq, health: undefined };
-    }
-  }
   let modelRequest = 0;
   let cloudBalanceRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   function cancelCloudBalanceRefresh(): void {
@@ -2484,7 +2463,6 @@ function createAppStore(
     }));
     if (persist) void get().saveActiveCanvas();
   },
-
   addNode: (nodeType, opts) => {
     const { activeProjectId, activeCanvasId, canvases, defaultAspectRatio, locale } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
@@ -3509,18 +3487,23 @@ function createAppStore(
     if (signal.aborted) return {};
     const key = canvasKey(projectId, canvasId);
     const targetCanvas = canvasOverride ?? get().canvases[key];
-    const { seq, health } = await probeCanvasMediaHealth(
-      projectId,
-      canvasId,
-      targetCanvas,
-      6000,
-      Boolean(canvasOverride),
-    );
-    if (health === undefined) return get().canvasMediaHealth[key] ?? {};
-    if (!signal.aborted && mediaHealthSeq.get(key) === seq) {
-      set((state) => ({ canvasMediaHealth: { ...state.canvasMediaHealth, [key]: health } }));
+    const seq = ++nextHealthSeq;
+    mediaHealthSeq.set(key, seq);
+    try {
+      const { mediaHealth, cachedTemplateVideos } = targetCanvas && !hasCanvasMediaRef(targetCanvas)
+        ? { mediaHealth: {}, cachedTemplateVideos: [] }
+        : await api.checkCanvasMediaHealth(projectId, canvasId, canvasOverride ? { canvas: canvasOverride } : undefined,
+            AbortSignal.any([signal, AbortSignal.timeout(6000)]));
+      if (!signal.aborted && mediaHealthSeq.get(key) === seq) {
+        set(state => ({
+          canvasMediaHealth: { ...state.canvasMediaHealth, [key]: mediaHealth },
+          cachedTemplateVideos: { ...state.cachedTemplateVideos, [key]: new Set(cachedTemplateVideos) },
+        }));
+      }
+      return mediaHealth;
+    } catch {
+      return get().canvasMediaHealth[key] ?? {};
     }
-    return health;
   },
 
   refreshAllAssets: async () => {
@@ -4716,7 +4699,8 @@ function createAppStore(
 
     if (event.type === 'assets:updated' && event.projectId) {
       void state.refreshProjectAssets(event.projectId);
-      if (state.activeProjectId === event.projectId && state.activeCanvasId) {
+      // New frames enter the library before the canvas that references them is ready.
+      if (event.payload?.source !== 'extracted-frame' && state.activeProjectId === event.projectId && state.activeCanvasId) {
         void state.refreshCanvasMediaHealth(event.projectId, state.activeCanvasId);
       }
       return;
