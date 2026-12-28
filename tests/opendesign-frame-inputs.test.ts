@@ -4,7 +4,7 @@ import { normalize } from 'node:path';
 import { test } from 'node:test';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { singleProjectInputs } from '../server/projects/source-access.ts';
-import { formatMediaInputDiagnostics, validationMessage } from '../shared/node-validation.ts';
+import { formatMediaInputDiagnostics } from '../shared/node-validation.ts';
 import { makeValidPng, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createTv104Fixture, PLUS_MEDIA_MODELS } from './helpers/opendesign-workspace-fixture.ts';
 
@@ -207,9 +207,7 @@ for (const [route, scenario, localReason] of [
     const { canvas: result, job } = await run;
     const outputs = result.nodes.find(node => node.id === 'batch')!.data.outputAssets ?? [];
     assert.equal(job.status, valid ? 'completed' : 'error', job.error);
-    const conflict = scenario === 'missing last' || scenario === 'corrupt and missing';
-    const blocked = scenario === 'exclusive' || scenario === 'empty' || scenario === 'corrupt last' || conflict ||
-      (missingFirst && !shared && localReason !== 'unreadable');
+    const blocked = !shared && !valid && scenario !== 'within limit';
     const expected = blocked ? 0 : batchCount;
     if (localReason && blocked) {
       const savedCount = result.nodes.filter(node => node.id === 'seed' || node.id === 'batch')
@@ -231,12 +229,15 @@ for (const [route, scenario, localReason] of [
     assert.equal(image.mock.callCount(), expected + (chained && shared ? 1 : 0));
     assert.equal(outputs.length, expected);
     if (!valid) {
-      const reason = scenario === 'project rejected' ? 'cross_project' : missingFirst ? 'missing'
+      const reason = scenario === 'project rejected' ? 'cross_project' : missingFirst || scenario === 'missing last' ? 'missing'
         : scenario === 'empty' ? 'empty' : 'corrupt';
       // Reference preflight checks the catalog before reading media. Frame preflight retains the read error.
-      const message = mixed ? mixed.message : reference ? 'Frame Pair 最多支持 2 张输入图片' : conflict
-        ? 'HappyWan ' + validationMessage('video_frame_reference_conflict', 'zh-CN')
-        : formatMediaInputDiagnostics([{ kind: 'image', relativePath: saved.relativePath, name: 'start.png', reason }]).message;
+      const message = mixed ? mixed.message : reference ? 'Frame Pair 最多支持 2 张输入图片'
+        : formatMediaInputDiagnostics([
+          { kind: 'image', relativePath: saved.relativePath, name: 'start.png', reason },
+          ...(scenario === 'corrupt and missing'
+            ? [{ kind: 'image' as const, relativePath: missing.relativePath, name: missing.name, reason: 'missing' as const }] : []),
+        ]).message;
       assert.ok(job.error?.includes(message), job.error);
       if (blocked || shared) {
         const error = result.nodes.find(node => node.id === 'pair')!.data.errorMessage;

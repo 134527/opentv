@@ -1054,12 +1054,13 @@ export class WorkflowExecutor {
     let missingRef = false;
     const seenPaths = new Set<string>();
 
-    const pushAssetPath = async (relativePath?: string, label?: string, owner = project.id) => {
+    const pushAssetPath = async (relativePath?: string, label?: string, owner = project.id, locked = false): Promise<void> => {
       if (!relativePath) return;
       const displayLabel = label?.trim() || path.basename(relativePath);
       try {
         const abs = await resolveInputAsset(this.store, owner, relativePath, canAccessProject);
         if (!existsSync(abs)) {
+          if (locked && relativePath !== relativePath.trimEnd()) return pushAssetPath(relativePath.trimEnd(), label, owner);
           missingRef = true;
           missingMediaItems.push({
             absPath: abs,
@@ -1101,20 +1102,20 @@ export class WorkflowExecutor {
       promptSnippets.push(materialById.get(lock.paletteId)!.promptSnippet);
     }
 
-    const entitiesById = new Map(
-      (project.entities ?? []).map((e) => [e.id, e]),
-    );
+    const entitiesById = new Map((project.entities ?? []).map(e => [e.id, e]));
     const canvasNodesById = new Map(canvas.nodes.map((n) => [n.id, n]));
 
     const framesOnly = node.type === 'video' && resolveCanvasVideoMode(canvas, node, true) === 'first-last-frame';
     for (const charId of lock.characterIds ?? []) {
       const entity = entitiesById.get(charId);
       if (entity) {
-        if (entity.visualPrompt?.trim()) {
-          promptSnippets.push(`${entity.name}: ${entity.visualPrompt.trim()}`);
-        }
+        if (entity.visualPrompt?.trim()) promptSnippets.push(`${entity.name}: ${entity.visualPrompt.trim()}`);
         if (framesOnly) continue;
-        await pushAssetPath(entity.refAssetPath, entity.name);
+        const ref = entity.refAssetPath;
+        if (ref != null && typeof ref !== 'string') {
+          missingRef = true;
+          missingMediaItems.push({ kind: 'image', label: entity.name, absPath: '', relativePath: '', forcedReason: 'unreadable' });
+        } else await pushAssetPath(ref?.startsWith('assets/') ? ref : ref?.trim(), entity.name, project.id, true);
         if (entity.refNodeId) {
           const refNode = canvasNodesById.get(entity.refNodeId);
           if (refNode?.type === 'image' && plannedUpstreamNodeIds?.has(refNode.id)) {
@@ -1122,9 +1123,7 @@ export class WorkflowExecutor {
             continue;
           }
           for (const out of refNode?.data.outputAssets ?? []) {
-            if (out.kind === 'image') {
-              await pushAssetPath(out.relativePath, out.name, out.sourceProjectId);
-            }
+            if (out.kind === 'image') await pushAssetPath(out.relativePath, out.name, out.sourceProjectId);
           }
         }
         continue;
@@ -1745,7 +1744,7 @@ export class WorkflowExecutor {
     if (context.videoInputs) trace?.frames(!!firstFramePath, !!lastFramePath);
     const hasExtraReference = upstream.referenceImagePaths.some(ref => ref !== firstFramePath && ref !== lastFramePath);
     const missingWithExtraFrames = !!firstFramePath && hasExtraReference && upstream.missingImageInput;
-    if (!branch?.checkLimitBeforeRead(videoMode, missingWithExtraFrames)) {
+    if (!branch?.checkLimitBeforeRead(videoMode, missingWithExtraFrames, effectiveNode.data.model)) {
       const mediaItems = consumedMediaItems(effectiveNode, upstream, videoMode, firstFramePath, lastFramePath);
       const media = generationStep('read', () => validateInputMedia(this.providers, effectiveNode, context, upstream, mediaItems, videoMode, !!implicit, signal));
       await (branch ? media.catch(error => branch.deferFrameError(error, videoMode)) : media);
@@ -3783,7 +3782,7 @@ export class WorkflowExecutor {
                 requireProvider: !!requiredProviderId, syncBinding }, options.signal);
               if (!skipsWork) continue;
               const branch = new BranchPreflight();
-              const failure = await branch.check(async () => {
+              const failure = await branch.check(initialCanvas, node, planned, async () => {
                 const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
                   options.signal, options.canAccessProject, options.referenceReviews?.get(node.id), { branch });
                 await validateBindings(this.providers, [node], options.signal,

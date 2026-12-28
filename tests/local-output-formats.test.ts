@@ -14,7 +14,8 @@ type File = [string, string, Buffer];
 function collect(files: File[], image: boolean) {
   return collectComfyOutputs(files.map(([filename]) => ({ filename })), image, undefined, async ({ filename }) => {
     const [, header, buffer] = files.find(([name]) => name === filename)!;
-    return { header, buffer, sourceUrl: filename };
+    const response = new Response(new Uint8Array(buffer), { headers: header ? { 'Content-Type': header } : {} });
+    return { response, sourceUrl: filename };
   });
 }
 

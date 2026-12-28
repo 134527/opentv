@@ -1,14 +1,21 @@
-import { lockedReferenceImages } from '../../shared/canvas-inputs.ts';
-import { NodeValidationError } from '../../shared/node-validation.ts';
+import { lockedReferenceImages, plannedImagePaths } from '../../shared/canvas-inputs.ts';
+import { getOrderedIncomingEntries } from '../../shared/media-refs.ts';
+import { NodeValidationError, validateCanvasNodeInputs, videoFrameReferenceError } from '../../shared/node-validation.ts';
 import type { CanvasDocument, CanvasNode, StoryEntity } from '../../shared/types.ts';
 import { ImageLimitError } from '../providers/errors.ts';
 import { isAssetAccessFailure, onlyMissingImageAccessFailure } from '../media/asset-access.ts';
 
 const limitCodes = new Set(['video_ref_unsupported', 'video_ref_single_image', 'video_ref_slot_limit', 'video_frame_reference_conflict']);
 
-/** Errors that no retry or upstream result can clear, because the model never accepts this many images. */
-const isImageLimit = (error: unknown): error is Error => error instanceof ImageLimitError ||
-  (error instanceof NodeValidationError && limitCodes.has(error.code ?? ''));
+function isImageLimit(error: unknown, canvas: CanvasDocument, node: CanvasNode, planned: ReadonlySet<string>): error is Error {
+  if (error instanceof ImageLimitError) return true;
+  if (!(error instanceof NodeValidationError)) return false;
+  if (limitCodes.has(error.code ?? '')) return true;
+  // Media validation runs first. Even if the file recovers, the planned batch must still fit the frame slots.
+  if (!error.code?.startsWith('media_input_') || !getOrderedIncomingEntries(canvas, node.id).some(({ source }) =>
+    planned.has(source.id) && plannedImagePaths(source).length > 1)) return false;
+  return validateCanvasNodeInputs(canvas, node, { plannedUpstreamNodeIds: planned })?.code === 'video_frame_reference_conflict';
+}
 
 /** A bad frame can be replaced before execution, but it still occupies a slot in the planned request. */
 export class BranchPreflight {
@@ -22,8 +29,10 @@ export class BranchPreflight {
     planned.push({ ...entry, path: '__planned_missing_first_frame__' });
   }
 
-  checkLimitBeforeRead(mode: string | undefined, missingWithExtraFrames: boolean) {
-    return mode === 'reference-to-video' || (missingWithExtraFrames && !this.missingFirstFrame);
+  checkLimitBeforeRead(mode: string | undefined, missingWithExtraFrames: boolean, modelId?: string) {
+    // Read saved frames before an explicit frame conflict can mask their diagnostics.
+    return mode === 'reference-to-video' ||
+      (missingWithExtraFrames && !this.missingFirstFrame && !videoFrameReferenceError(modelId));
   }
 
   deferFrameError(error: unknown, mode?: string) {
@@ -35,12 +44,12 @@ export class BranchPreflight {
     this.mediaError = error;
   }
 
-  async check(checkInputs: () => Promise<void>) {
+  async check(canvas: CanvasDocument, node: CanvasNode, planned: ReadonlySet<string>, checkInputs: () => Promise<void>) {
     try {
       await checkInputs();
     } catch (error) {
       // Other failures may clear before the node's turn, so report them then.
-      if (isImageLimit(error)) return this.mediaError ?? error;
+      if (isImageLimit(error, canvas, node, planned)) return this.mediaError ?? error;
     }
   }
 }
