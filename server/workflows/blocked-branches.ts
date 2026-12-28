@@ -13,10 +13,24 @@ const isImageLimit = (error: unknown): error is Error => error instanceof ImageL
 /** A bad frame can be replaced before execution, but it still occupies a slot in the planned request. */
 export class BranchPreflight {
   private mediaError?: NodeValidationError;
+  private missingFirstFrame = false;
+
+  // A missing first frame still occupies its slot when checking a planned last-frame batch.
+  reserveMissingFrame<T extends { targetHandle?: string }>(entry: T, planned: Array<T & { path: string }>) {
+    if (entry.targetHandle !== 'first_frame' || planned.filter(item => item.targetHandle === 'last_frame').length < 2) return;
+    this.missingFirstFrame = true;
+    planned.push({ ...entry, path: '__planned_missing_first_frame__' });
+  }
+
+  checkLimitBeforeRead(mode: string | undefined, missingWithExtraFrames: boolean) {
+    return mode === 'reference-to-video' || (missingWithExtraFrames && !this.missingFirstFrame);
+  }
 
   deferFrameError(error: unknown, mode?: string) {
-    if ((mode !== 'first-last-frame' && mode !== 'image-to-video') || !(error instanceof NodeValidationError) ||
-      isAssetAccessFailure(error) || (error.code !== 'media_input_corrupt' && error.code !== 'media_input_empty')) throw error;
+    if ((mode !== 'first-last-frame' && mode !== 'image-to-video') || !(error instanceof NodeValidationError)) throw error;
+    const missingFirst = this.missingFirstFrame && error.code === 'media_input_missing';
+    if (!missingFirst && (isAssetAccessFailure(error) ||
+      (error.code !== 'media_input_corrupt' && error.code !== 'media_input_empty'))) throw error;
     this.mediaError = error;
   }
 

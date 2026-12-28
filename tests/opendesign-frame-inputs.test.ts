@@ -67,6 +67,8 @@ for (const [source, batchCount, atlas] of [
       await assert.rejects(run, { code: 'video_frame_reference_conflict' });
       assert.equal(image.mock.callCount(), 0);
       assert.equal(video.mock.callCount(), 0);
+      const { nodes } = await store.getCanvas(project.id, canvas.id);
+      assert.equal(nodes.flatMap(node => node.data.outputAssets ?? []).length, 0);
       assert.equal(report.valid, false);
       assert.equal(report.issues[0].nodeId, 'video');
       assert.equal(report.issues[0].code, 'video_frame_reference_conflict');
@@ -100,9 +102,10 @@ for (const [route, scenario] of [
   ['reference', 'exclusive'], ['reference', 'shared'],
   ['happywan', 'exclusive'], ['happywan', 'shared'], ['happywan', 'valid pair'],
   ['happywan', 'empty'], ['happywan', 'missing first'], ['happywan', 'missing last'],
+  ['happywan', 'missing first chained'], ['happywan', 'missing first shared chain'],
   ['happywan', 'project rejected'], ['happywan', 'corrupt and missing'], ['happywan', 'corrupt last'],
   ['happywan', 'repaired'], ['happywan', 'fail-fast'],
-  ['automatic', 'exclusive'], ['automatic', 'shared'], ['automatic', 'valid pair'],
+  ['automatic', 'exclusive'], ['automatic', 'shared'], ['automatic', 'valid pair'], ['automatic', 'missing first'],
 ] as const) {
   test(`OpenDesign checks ${route} limits with a saved image (${scenario})`, async t => {
     const { studio, state } = await createTv104Fixture(t);
@@ -111,12 +114,15 @@ for (const [route, scenario] of [
     const automatic = route === 'automatic';
     const reverse = scenario === 'missing last' || scenario === 'corrupt last';
     const valid = scenario === 'valid pair' || scenario === 'repaired';
-    const shared = scenario === 'shared';
+    const chained = scenario === 'missing first chained' || scenario === 'missing first shared chain';
+    const missingFirst = scenario === 'missing first' || chained;
+    const shared = scenario === 'shared' || scenario === 'missing first shared chain';
     const batchCount = valid || scenario === 'within limit' ? 1 : 4;
     const providerId = 'opendesign-account';
     // Keep all five images within HappyWan's catalog limit so only its frame rules can block the batch.
     state.plusModels = PLUS_MEDIA_MODELS.map(model => model.model === 'magi-2'
       ? { ...model, model: 'frame-pair', display_name: 'Frame Pair', capabilities: { ...model.capabilities, max_input_images: 2 } }
+      : chained && model.model === 'nano-banana-3' ? { ...model, capabilities: { max_input_images: 1 } }
       : model.model === 'happywan' ? { ...model, capabilities: { ...model.capabilities, max_input_images: 6 } }
       : model.model === 'happywan-lite' ? { ...model, model: 'wide', capabilities: { ...model.capabilities, max_input_images: 4 } } : model);
     await providers.setActiveOpenDesignWorkspace('ws_plus');
@@ -127,12 +133,13 @@ for (const [route, scenario] of [
       buffer: scenario === 'valid pair' ? VALID_PNG_BUFFER : Buffer.from(scenario === 'empty' ? '' : 'corrupt image'),
     });
     const path = await store.resolveAssetAbsolutePath(project.id, saved.relativePath);
-    if (scenario === 'missing last' || scenario === 'missing first') await rm(path);
+    if (scenario === 'missing last' || missingFirst) await rm(path);
     if (scenario === 'project rejected') saved.sourceProjectId = (await store.createProject({ name: 'Other' })).project.id;
     const missing = { ...saved, relativePath: 'assets/missing.png', name: 'missing.png' };
     await store.addNode(...ids, { id: 'start', type: 'image', data: { label: 'Start', status: 'completed', outputAssets: [saved] } });
     await store.addNode(...ids, { id: 'batch', type: 'image', data: {
-      label: 'Batch', prompt: 'waves', providerId, model: 'opendesign:nano-banana-3', mode: 'text-to-image', batchCount,
+      label: 'Batch', prompt: 'waves', providerId, model: 'opendesign:nano-banana-3',
+      mode: chained ? 'image-to-image' : 'text-to-image', batchCount,
     } });
     await store.addNode(...ids, { id: 'pair', type: 'video', data: {
       label: 'Pair', prompt: 'waves', providerId: automatic ? undefined : providerId,
@@ -145,6 +152,13 @@ for (const [route, scenario] of [
     await store.connectNodes(...ids, { source: last, target: 'pair', targetHandle: reference ? 'ref_image' : 'last_frame' });
     await store.connectNodes(...ids, { source: first, target: 'pair', targetHandle: reference ? 'ref_image' : 'first_frame' });
     const nodeIds = ['batch', 'pair'];
+    if (chained) {
+      await store.addNode(...ids, { id: 'seed', type: 'image', data: {
+        label: 'Seed', prompt: 'ocean', providerId, model: 'opendesign:nano-banana-3', mode: 'text-to-image', batchCount: 1,
+      } });
+      await store.connectNodes(...ids, { source: 'seed', target: 'batch', targetHandle: 'ref_image' });
+      nodeIds.unshift('seed');
+    }
     if (shared) {
       await store.addNode(...ids, { id: 'wide', type: 'video', data: {
         label: 'Wide', prompt: 'sea', providerId, model: 'opendesign:wide', mode: 'reference-to-video',
@@ -153,7 +167,7 @@ for (const [route, scenario] of [
       nodeIds.push('wide');
     }
     let count = 0;
-    const image = t.mock.method(providers, 'generateImage', async () => {
+    const image = t.mock.method(providers, 'generateImage', async (_request: Parameters<typeof providers.generateImage>[0]) => {
       if (scenario === 'repaired') await writeFile(path, VALID_PNG_BUFFER);
       return { providerId, modelId: 'opendesign:nano-banana-3', outputs: [{ buffer: makeValidPng(++count), mimeType: 'image/png' }] };
     });
@@ -164,6 +178,7 @@ for (const [route, scenario] of [
     });
     if (scenario === 'fail-fast') {
       await assert.rejects(run, { code: 'media_input_corrupt' });
+      assert.equal((await store.getCanvas(...ids)).nodes.find(node => node.id === 'batch')!.data.outputAssets?.length ?? 0, 0);
       assert.equal(image.mock.callCount(), 0);
       assert.equal(video.mock.callCount(), 0);
       return;
@@ -172,12 +187,24 @@ for (const [route, scenario] of [
     const outputs = result.nodes.find(node => node.id === 'batch')!.data.outputAssets ?? [];
     assert.equal(job.status, valid ? 'completed' : 'error', job.error);
     const conflict = scenario === 'missing last' || scenario === 'corrupt and missing';
-    const blocked = scenario === 'exclusive' || scenario === 'empty' || scenario === 'corrupt last' || conflict;
+    const blocked = scenario === 'exclusive' || scenario === 'empty' || scenario === 'corrupt last' || conflict || (missingFirst && !shared);
     const expected = blocked ? 0 : batchCount;
-    assert.equal(image.mock.callCount(), expected);
+    if (chained) {
+      const seed = result.nodes.find(node => node.id === 'seed')!.data.outputAssets ?? [];
+      const requests = image.mock.calls.map(call => call.arguments[0]);
+      assert.deepEqual(requests.map(request => request.prompt), shared ? ['ocean', 'waves', 'waves', 'waves', 'waves'] : []);
+      assert.equal(seed.length, shared ? 1 : 0);
+      if (shared) {
+        const seedPath = await store.resolveAssetAbsolutePath(project.id, seed[0].relativePath);
+        for (const request of requests.slice(1)) assert.deepEqual(request.referenceImages, [seedPath]);
+      } else {
+        assert.equal(job.nodeFailures?.find(failure => failure.nodeId === 'seed')?.reason, 'skipped');
+      }
+    }
+    assert.equal(image.mock.callCount(), expected + (chained && shared ? 1 : 0));
     assert.equal(outputs.length, expected);
     if (!valid) {
-      const reason = scenario === 'project rejected' ? 'cross_project' : scenario === 'missing first' ? 'missing'
+      const reason = scenario === 'project rejected' ? 'cross_project' : missingFirst ? 'missing'
         : scenario === 'empty' ? 'empty' : 'corrupt';
       // Reference preflight checks the catalog before reading media. Frame preflight retains the read error.
       const message = reference ? 'Frame Pair 最多支持 2 张输入图片' : conflict

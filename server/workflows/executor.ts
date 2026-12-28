@@ -1147,6 +1147,7 @@ export class WorkflowExecutor {
     canAccessProject?: ProjectAccess,
     signal?: AbortSignal,
     model?: ModelDescriptor,
+    branch?: BranchPreflight,
   ): Promise<{
     promptParts: string[];
     shots: EditorShot[];
@@ -1350,6 +1351,7 @@ export class WorkflowExecutor {
           this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
         );
         if (!existsSync(abs)) {
+          branch?.reserveMissingFrame(entry, plannedImageEntries);
           missingDirectImages.push({
             absPath: abs,
             kind: 'image',
@@ -1714,12 +1716,9 @@ export class WorkflowExecutor {
     const implicit = effectiveNode.type === 'video' && !effectiveNode.data.mode?.trim()
       ? await this.providers.implicitVideoModel?.(effectiveNode, canvas, plannedUpstreamNodeIds) : undefined;
     const upstream = await this.collectUpstreamInputs(
-      project, canvas, effectiveNode, plannedUpstreamNodeIds, canAccessProject, signal, implicit,
+      project, canvas, effectiveNode, plannedUpstreamNodeIds, canAccessProject, signal, implicit, branch,
     );
-    const combinedPrompt = await this.composePrompt(
-      effectiveNode,
-      upstream.promptParts,
-    );
+    const combinedPrompt = await this.composePrompt(effectiveNode, upstream.promptParts);
     const hasDirectOrMissingImage = upstream.directImagePaths.length > 0 || upstream.missingDirectImages.length > 0;
     const hasDirectOrMissingVideo = upstream.videoClipPaths.length > 0 || upstream.missingVideos.length > 0;
     const videoMode = effectiveNode.type === 'video'
@@ -1745,9 +1744,8 @@ export class WorkflowExecutor {
     context.referenceReview = referenceReview;
     if (context.videoInputs) trace?.frames(!!firstFramePath, !!lastFramePath);
     const hasExtraReference = upstream.referenceImagePaths.some(ref => ref !== firstFramePath && ref !== lastFramePath);
-    // A missing file can mask a permanent image limit. Fail-fast and dispatch still read the inputs.
-    const checkImageLimit = branch && (videoMode === 'reference-to-video' || (firstFramePath && hasExtraReference && upstream.missingImageInput));
-    if (!checkImageLimit) {
+    const missingWithExtraFrames = !!firstFramePath && hasExtraReference && upstream.missingImageInput;
+    if (!branch?.checkLimitBeforeRead(videoMode, missingWithExtraFrames)) {
       const mediaItems = consumedMediaItems(effectiveNode, upstream, videoMode, firstFramePath, lastFramePath);
       const media = generationStep('read', () => validateInputMedia(this.providers, effectiveNode, context, upstream, mediaItems, videoMode, !!implicit, signal));
       await (branch ? media.catch(error => branch.deferFrameError(error, videoMode)) : media);
