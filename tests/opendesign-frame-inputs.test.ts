@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { normalize } from 'node:path';
 import { test } from 'node:test';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
@@ -97,7 +97,12 @@ for (const [source, batchCount, atlas] of [
   });
 }
 
-for (const [route, scenario] of [
+for (const [route, scenario, localReason] of [
+  ['happywan', 'missing first', 'unreadable'],
+  ...(['happywan', 'automatic', 'catalog'] as const).flatMap(route =>
+    (['corrupt', 'empty'] as const).flatMap(reason =>
+      (['missing first', 'missing first chained', 'missing first shared chain', 'shared', 'fail-fast'] as const)
+        .map(scenario => [route, scenario, reason] as const))),
   ['catalog', 'exclusive'], ['catalog', 'shared'], ['catalog', 'fail-fast'], ['catalog', 'valid pair'], ['catalog', 'within limit'],
   ['reference', 'exclusive'], ['reference', 'shared'],
   ['happywan', 'exclusive'], ['happywan', 'shared'], ['happywan', 'valid pair'],
@@ -107,7 +112,7 @@ for (const [route, scenario] of [
   ['happywan', 'repaired'], ['happywan', 'fail-fast'],
   ['automatic', 'exclusive'], ['automatic', 'shared'], ['automatic', 'valid pair'], ['automatic', 'missing first'],
 ] as const) {
-  test(`OpenDesign checks ${route} limits with a saved image (${scenario})`, async t => {
+  test(`OpenDesign checks ${route} limits with a saved image (${scenario}${localReason ? ' + ' + localReason : ''})`, async t => {
     const { studio, state } = await createTv104Fixture(t);
     const { store, providers, executor } = studio;
     const reference = route === 'reference';
@@ -115,11 +120,11 @@ for (const [route, scenario] of [
     const reverse = scenario === 'missing last' || scenario === 'corrupt last';
     const valid = scenario === 'valid pair' || scenario === 'repaired';
     const chained = scenario === 'missing first chained' || scenario === 'missing first shared chain';
-    const missingFirst = scenario === 'missing first' || chained;
+    const missingFirst = !!localReason || scenario === 'missing first' || chained;
     const shared = scenario === 'shared' || scenario === 'missing first shared chain';
     const batchCount = valid || scenario === 'within limit' ? 1 : 4;
     const providerId = 'opendesign-account';
-    // Keep all five images within HappyWan's catalog limit so only its frame rules can block the batch.
+    // Keep all six images within HappyWan's catalog limit so only its frame rules can block the batch.
     state.plusModels = PLUS_MEDIA_MODELS.map(model => model.model === 'magi-2'
       ? { ...model, model: 'frame-pair', display_name: 'Frame Pair', capabilities: { ...model.capabilities, max_input_images: 2 } }
       : chained && model.model === 'nano-banana-3' ? { ...model, capabilities: { max_input_images: 1 } }
@@ -136,6 +141,18 @@ for (const [route, scenario] of [
     if (scenario === 'missing last' || missingFirst) await rm(path);
     if (scenario === 'project rejected') saved.sourceProjectId = (await store.createProject({ name: 'Other' })).project.id;
     const missing = { ...saved, relativePath: 'assets/missing.png', name: 'missing.png' };
+    const local = localReason && await store.saveAssetBuffer(project.id, {
+      filename: 'local.png', kind: 'image', buffer: Buffer.from(localReason === 'empty' ? '' : 'bad image'),
+    });
+    if (local && localReason === 'unreadable') {
+      const localPath = await store.resolveAssetAbsolutePath(project.id, local.relativePath);
+      await rm(localPath);
+      await mkdir(localPath);
+    }
+    const mixed = local && localReason && formatMediaInputDiagnostics([
+      { kind: 'image', relativePath: local.relativePath, name: 'local.png', reason: localReason },
+      { kind: 'image', relativePath: saved.relativePath, name: 'start.png', reason: 'missing' },
+    ]);
     await store.addNode(...ids, { id: 'start', type: 'image', data: { label: 'Start', status: 'completed', outputAssets: [saved] } });
     await store.addNode(...ids, { id: 'batch', type: 'image', data: {
       label: 'Batch', prompt: 'waves', providerId, model: 'opendesign:nano-banana-3',
@@ -144,7 +161,7 @@ for (const [route, scenario] of [
     await store.addNode(...ids, { id: 'pair', type: 'video', data: {
       label: 'Pair', prompt: 'waves', providerId: automatic ? undefined : providerId,
       model: automatic ? undefined : route === 'happywan' ? 'opendesign:happywan' : 'opendesign:frame-pair',
-      inputAssets: scenario === 'corrupt and missing' ? [missing] : undefined,
+      inputAssets: local ? [local] : scenario === 'corrupt and missing' ? [missing] : undefined,
       mode: reference ? 'reference-to-video' : 'first-last-frame',
     } });
     const first = reverse ? 'batch' : 'start';
@@ -177,7 +194,11 @@ for (const [route, scenario] of [
       canAccessProject: scenario === 'project rejected' ? singleProjectInputs(project.id) : undefined,
     });
     if (scenario === 'fail-fast') {
-      await assert.rejects(run, { code: 'media_input_corrupt' });
+      await assert.rejects(run, (error: Error & { code?: string }) => {
+        assert.equal(error.code, mixed?.code ?? 'media_input_corrupt');
+        if (mixed) assert.ok(error.message.endsWith(mixed.message), error.message);
+        return true;
+      });
       assert.equal((await store.getCanvas(...ids)).nodes.find(node => node.id === 'batch')!.data.outputAssets?.length ?? 0, 0);
       assert.equal(image.mock.callCount(), 0);
       assert.equal(video.mock.callCount(), 0);
@@ -187,8 +208,14 @@ for (const [route, scenario] of [
     const outputs = result.nodes.find(node => node.id === 'batch')!.data.outputAssets ?? [];
     assert.equal(job.status, valid ? 'completed' : 'error', job.error);
     const conflict = scenario === 'missing last' || scenario === 'corrupt and missing';
-    const blocked = scenario === 'exclusive' || scenario === 'empty' || scenario === 'corrupt last' || conflict || (missingFirst && !shared);
+    const blocked = scenario === 'exclusive' || scenario === 'empty' || scenario === 'corrupt last' || conflict ||
+      (missingFirst && !shared && localReason !== 'unreadable');
     const expected = blocked ? 0 : batchCount;
+    if (localReason && blocked) {
+      const savedCount = result.nodes.filter(node => node.id === 'seed' || node.id === 'batch')
+        .flatMap(node => node.data.outputAssets ?? []).length;
+      assert.deepEqual({ calls: image.mock.callCount(), savedCount }, { calls: 0, savedCount: 0 });
+    }
     if (chained) {
       const seed = result.nodes.find(node => node.id === 'seed')!.data.outputAssets ?? [];
       const requests = image.mock.calls.map(call => call.arguments[0]);
@@ -207,7 +234,7 @@ for (const [route, scenario] of [
       const reason = scenario === 'project rejected' ? 'cross_project' : missingFirst ? 'missing'
         : scenario === 'empty' ? 'empty' : 'corrupt';
       // Reference preflight checks the catalog before reading media. Frame preflight retains the read error.
-      const message = reference ? 'Frame Pair 最多支持 2 张输入图片' : conflict
+      const message = mixed ? mixed.message : reference ? 'Frame Pair 最多支持 2 张输入图片' : conflict
         ? 'HappyWan ' + validationMessage('video_frame_reference_conflict', 'zh-CN')
         : formatMediaInputDiagnostics([{ kind: 'image', relativePath: saved.relativePath, name: 'start.png', reason }]).message;
       assert.ok(job.error?.includes(message), job.error);

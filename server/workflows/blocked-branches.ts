@@ -2,7 +2,7 @@ import { lockedReferenceImages } from '../../shared/canvas-inputs.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import type { CanvasDocument, CanvasNode, StoryEntity } from '../../shared/types.ts';
 import { ImageLimitError } from '../providers/errors.ts';
-import { isAssetAccessFailure } from '../media/asset-access.ts';
+import { isAssetAccessFailure, onlyMissingImageAccessFailure } from '../media/asset-access.ts';
 
 const limitCodes = new Set(['video_ref_unsupported', 'video_ref_single_image', 'video_ref_slot_limit', 'video_frame_reference_conflict']);
 
@@ -13,12 +13,12 @@ const isImageLimit = (error: unknown): error is Error => error instanceof ImageL
 /** A bad frame can be replaced before execution, but it still occupies a slot in the planned request. */
 export class BranchPreflight {
   private mediaError?: NodeValidationError;
-  private missingFirstFrame = false;
+  private missingFirstFrame?: string;
 
   // A missing first frame still occupies its slot when checking a planned last-frame batch.
-  reserveMissingFrame<T extends { targetHandle?: string }>(entry: T, planned: Array<T & { path: string }>) {
+  reserveMissingFrame<T extends { targetHandle?: string; ref: { relativePath: string } }>(entry: T, planned: Array<T & { path: string }>) {
     if (entry.targetHandle !== 'first_frame' || planned.filter(item => item.targetHandle === 'last_frame').length < 2) return;
-    this.missingFirstFrame = true;
+    this.missingFirstFrame = entry.ref.relativePath;
     planned.push({ ...entry, path: '__planned_missing_first_frame__' });
   }
 
@@ -28,9 +28,10 @@ export class BranchPreflight {
 
   deferFrameError(error: unknown, mode?: string) {
     if ((mode !== 'first-last-frame' && mode !== 'image-to-video') || !(error instanceof NodeValidationError)) throw error;
-    const missingFirst = this.missingFirstFrame && error.code === 'media_input_missing';
-    if (!missingFirst && (isAssetAccessFailure(error) ||
-      (error.code !== 'media_input_corrupt' && error.code !== 'media_input_empty'))) throw error;
+    const missingFirst = this.missingFirstFrame && onlyMissingImageAccessFailure(error, this.missingFirstFrame);
+    if (isAssetAccessFailure(error) && !missingFirst) throw error;
+    if (error.code !== 'media_input_corrupt' && error.code !== 'media_input_empty' &&
+      !(missingFirst && error.code === 'media_input_missing')) throw error;
     this.mediaError = error;
   }
 
