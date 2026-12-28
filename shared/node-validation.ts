@@ -1364,7 +1364,7 @@ export function validateCanvasNodeInputs(
   const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
   const planned = options.plannedUpstreamNodeIds;
 
-  const promptParts = upstreamTextParts(incomingEntries, planned);
+  const promptParts = upstreamTextParts(incomingEntries, planned, effectiveNode.type, canvas);
   if (effectiveNode.data.prompt?.trim()) promptParts.unshift(effectiveNode.data.prompt.trim());
 
   const { imageEntries, directVideoCount, directAudioCount } = canvasMediaInputs(effectiveNode, incomingEntries, planned);
