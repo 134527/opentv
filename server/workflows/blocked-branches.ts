@@ -1,55 +1,47 @@
-import { lockedReferenceImages, plannedImagePaths } from '../../shared/canvas-inputs.ts';
+import { isFramePort, lockedReferenceImages, plannedImagePaths } from '../../shared/canvas-inputs.ts';
 import { getOrderedIncomingEntries } from '../../shared/media-refs.ts';
-import { NodeValidationError, validateCanvasNodeInputs, videoFrameReferenceError } from '../../shared/node-validation.ts';
+import { NodeValidationError, videoFrameReferenceError } from '../../shared/node-validation.ts';
 import type { CanvasDocument, CanvasNode, StoryEntity } from '../../shared/types.ts';
+import { isAssetAccessFailure } from '../media/asset-access.ts';
 import { ImageLimitError } from '../providers/errors.ts';
-import { isAssetAccessFailure, onlyMissingImageAccessFailure } from '../media/asset-access.ts';
 
 const limitCodes = new Set(['video_ref_unsupported', 'video_ref_single_image', 'video_ref_slot_limit', 'video_frame_reference_conflict']);
 
-function isImageLimit(error: unknown, canvas: CanvasDocument, node: CanvasNode, planned: ReadonlySet<string>): error is Error {
-  if (error instanceof ImageLimitError) return true;
-  if (!(error instanceof NodeValidationError)) return false;
-  if (limitCodes.has(error.code ?? '')) return true;
-  // Media validation runs first. Even if the file recovers, the planned batch must still fit the frame slots.
-  if (!error.code?.startsWith('media_input_') || !getOrderedIncomingEntries(canvas, node.id).some(({ source }) =>
-    planned.has(source.id) && plannedImagePaths(source).length > 1)) return false;
-  return validateCanvasNodeInputs(canvas, node, { plannedUpstreamNodeIds: planned })?.code === 'video_frame_reference_conflict';
+function isImageLimit(error: unknown): error is Error {
+  return error instanceof ImageLimitError || (error instanceof NodeValidationError && limitCodes.has(error.code ?? ''));
 }
 
 /** A bad frame can be replaced before execution, but it still occupies a slot in the planned request. */
 export class BranchPreflight {
   private mediaError?: NodeValidationError;
-  private missingFirstFrame?: string;
+  private hasBatch = false;
 
-  // A missing first frame still occupies its slot when checking a planned last-frame batch.
-  reserveMissingFrame<T extends { targetHandle?: string; ref: { relativePath: string } }>(entry: T, planned: Array<T & { path: string }>) {
-    if (entry.targetHandle !== 'first_frame' || planned.filter(item => item.targetHandle === 'last_frame').length < 2) return;
-    this.missingFirstFrame = entry.ref.relativePath;
-    planned.push({ ...entry, path: '__planned_missing_first_frame__' });
+  // Count unavailable frame slots without exposing their paths to model validation.
+  reserveMissingFrame<T extends { targetHandle?: string }>(entry: T, planned: Array<T & { path: string }>) {
+    if (!this.hasBatch || !isFramePort(entry.targetHandle)) return;
+    planned.push({ ...entry, path: `__planned_missing_frame__:${planned.length}` });
   }
 
   checkLimitBeforeRead(mode: string | undefined, missingWithExtraFrames: boolean, modelId?: string) {
-    // Read saved frames before an explicit frame conflict can mask their diagnostics.
-    return mode === 'reference-to-video' ||
-      (missingWithExtraFrames && !this.missingFirstFrame && !videoFrameReferenceError(modelId));
+    if (this.hasBatch && mode === 'first-last-frame') return false;
+    return mode === 'reference-to-video' || (missingWithExtraFrames && !videoFrameReferenceError(modelId));
   }
 
   deferFrameError(error: unknown, mode?: string) {
     if ((mode !== 'first-last-frame' && mode !== 'image-to-video') || !(error instanceof NodeValidationError)) throw error;
-    const missingFirst = this.missingFirstFrame && onlyMissingImageAccessFailure(error, this.missingFirstFrame);
-    if (isAssetAccessFailure(error) && !missingFirst) throw error;
-    if (error.code !== 'media_input_corrupt' && error.code !== 'media_input_empty' &&
-      !(missingFirst && error.code === 'media_input_missing')) throw error;
+    if (!error.code?.startsWith('media_input_')) throw error;
+    if (!this.hasBatch && (isAssetAccessFailure(error) || error.code === 'media_input_cross_project')) throw error;
     this.mediaError = error;
   }
 
   async check(canvas: CanvasDocument, node: CanvasNode, planned: ReadonlySet<string>, checkInputs: () => Promise<void>) {
+    this.hasBatch = getOrderedIncomingEntries(canvas, node.id).some(({ source }) =>
+      planned.has(source.id) && plannedImagePaths(source).length > 1);
     try {
       await checkInputs();
     } catch (error) {
       // Other failures may clear before the node's turn, so report them then.
-      if (isImageLimit(error, canvas, node, planned)) return this.mediaError ?? error;
+      if (isImageLimit(error)) return this.mediaError ?? error;
     }
   }
 }

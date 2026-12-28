@@ -97,7 +97,11 @@ for (const [source, batchCount, atlas] of [
   });
 }
 
-for (const [route, scenario, localReason] of [
+for (const [route, scenario, localReason, savedReason] of [
+  ...(['automatic', 'catalog'] as const).flatMap(route =>
+    (['unreadable', 'missing', 'corrupt', 'cross_project', 'multiple'] as const).flatMap(reason =>
+      (['first', 'last', 'first chained', 'last shared chain'] as const)
+        .map(scenario => [route, scenario, undefined, reason] as const))),
   ['happywan', 'missing first', 'unreadable'],
   ...(['happywan', 'automatic', 'catalog'] as const).flatMap(route =>
     (['corrupt', 'empty'] as const).flatMap(reason =>
@@ -112,16 +116,18 @@ for (const [route, scenario, localReason] of [
   ['happywan', 'repaired'], ['happywan', 'fail-fast'],
   ['automatic', 'exclusive'], ['automatic', 'shared'], ['automatic', 'valid pair'], ['automatic', 'missing first'],
 ] as const) {
-  test(`OpenDesign checks ${route} limits with a saved image (${scenario}${localReason ? ' + ' + localReason : ''})`, async t => {
+  test(`OpenDesign checks ${route} limits with a saved image (${scenario}${savedReason ? ' ' + savedReason : ''}${localReason ? ' + ' + localReason : ''})`, async t => {
     const { studio, state } = await createTv104Fixture(t);
     const { store, providers, executor } = studio;
     const reference = route === 'reference';
     const automatic = route === 'automatic';
-    const reverse = scenario === 'missing last' || scenario === 'corrupt last';
+    const reverse = scenario.startsWith('last') || scenario.endsWith(' last');
     const valid = scenario === 'valid pair' || scenario === 'repaired';
-    const chained = scenario === 'missing first chained' || scenario === 'missing first shared chain';
-    const missingFirst = !!localReason || scenario === 'missing first' || chained;
-    const shared = scenario === 'shared' || scenario === 'missing first shared chain';
+    const chained = scenario.endsWith('chained') || scenario.endsWith('shared chain');
+    const missingFirst = !!localReason || scenario.startsWith('missing first');
+    const shared = scenario === 'shared' || scenario.endsWith('shared chain');
+    const multiple = savedReason === 'multiple';
+    const rejected = scenario === 'project rejected' || savedReason === 'cross_project';
     const batchCount = valid || scenario === 'within limit' ? 1 : 4;
     const providerId = 'opendesign-account';
     // Keep all six images within HappyWan's catalog limit so only its frame rules can block the batch.
@@ -138,8 +144,9 @@ for (const [route, scenario, localReason] of [
       buffer: scenario === 'valid pair' ? VALID_PNG_BUFFER : Buffer.from(scenario === 'empty' ? '' : 'corrupt image'),
     });
     const path = await store.resolveAssetAbsolutePath(project.id, saved.relativePath);
-    if (scenario === 'missing last' || missingFirst) await rm(path);
-    if (scenario === 'project rejected') saved.sourceProjectId = (await store.createProject({ name: 'Other' })).project.id;
+    if (scenario === 'missing last' || missingFirst || multiple || savedReason === 'missing') await rm(path);
+    if (savedReason === 'unreadable') { await rm(path); await mkdir(path); }
+    if (rejected) saved.sourceProjectId = (await store.createProject({ name: 'Other' })).project.id;
     const missing = { ...saved, relativePath: 'assets/missing.png', name: 'missing.png' };
     const local = localReason && await store.saveAssetBuffer(project.id, {
       filename: 'local.png', kind: 'image', buffer: Buffer.from(localReason === 'empty' ? '' : 'bad image'),
@@ -153,7 +160,12 @@ for (const [route, scenario, localReason] of [
       { kind: 'image', relativePath: local.relativePath, name: 'local.png', reason: localReason },
       { kind: 'image', relativePath: saved.relativePath, name: 'start.png', reason: 'missing' },
     ]);
-    await store.addNode(...ids, { id: 'start', type: 'image', data: { label: 'Start', status: 'completed', outputAssets: [saved] } });
+    const fallback = multiple && await store.saveAssetBuffer(project.id, {
+      filename: 'fallback.png', kind: 'image', buffer: VALID_PNG_BUFFER,
+    });
+    await store.addNode(...ids, { id: 'start', type: 'image', data: {
+      label: 'Start', status: 'completed', outputAssets: multiple ? [saved, missing] : [saved],
+    } });
     await store.addNode(...ids, { id: 'batch', type: 'image', data: {
       label: 'Batch', prompt: 'waves', providerId, model: 'opendesign:nano-banana-3',
       mode: chained ? 'image-to-image' : 'text-to-image', batchCount,
@@ -161,7 +173,7 @@ for (const [route, scenario, localReason] of [
     await store.addNode(...ids, { id: 'pair', type: 'video', data: {
       label: 'Pair', prompt: 'waves', providerId: automatic ? undefined : providerId,
       model: automatic ? undefined : route === 'happywan' ? 'opendesign:happywan' : 'opendesign:frame-pair',
-      inputAssets: local ? [local] : scenario === 'corrupt and missing' ? [missing] : undefined,
+      inputAssets: fallback ? [fallback] : local ? [local] : scenario === 'corrupt and missing' ? [missing] : undefined,
       mode: reference ? 'reference-to-video' : 'first-last-frame',
     } });
     const first = reverse ? 'batch' : 'start';
@@ -189,9 +201,10 @@ for (const [route, scenario, localReason] of [
       return { providerId, modelId: 'opendesign:nano-banana-3', outputs: [{ buffer: makeValidPng(++count), mimeType: 'image/png' }] };
     });
     const video = t.mock.method(providers, 'generateVideo');
+    const resolve = rejected && t.mock.method(store, 'resolveAssetAbsolutePath');
     const run = executor.runWorkflow(...ids, {
       nodeIds, stopOnError: scenario === 'fail-fast',
-      canAccessProject: scenario === 'project rejected' ? singleProjectInputs(project.id) : undefined,
+      canAccessProject: rejected ? singleProjectInputs(project.id) : undefined,
     });
     if (scenario === 'fail-fast') {
       await assert.rejects(run, (error: Error & { code?: string }) => {
@@ -205,14 +218,15 @@ for (const [route, scenario, localReason] of [
       return;
     }
     const { canvas: result, job } = await run;
+    if (resolve) assert.ok(resolve.mock.calls.every(call => call.arguments[0] !== saved.sourceProjectId));
     const outputs = result.nodes.find(node => node.id === 'batch')!.data.outputAssets ?? [];
     assert.equal(job.status, valid ? 'completed' : 'error', job.error);
     const blocked = !shared && !valid && scenario !== 'within limit';
     const expected = blocked ? 0 : batchCount;
-    if (localReason && blocked) {
+    if (blocked) {
       const savedCount = result.nodes.filter(node => node.id === 'seed' || node.id === 'batch')
         .flatMap(node => node.data.outputAssets ?? []).length;
-      assert.deepEqual({ calls: image.mock.callCount(), savedCount }, { calls: 0, savedCount: 0 });
+      assert.deepEqual({ calls: image.mock.callCount(), savedCount, videos: video.mock.callCount() }, { calls: 0, savedCount: 0, videos: 0 });
     }
     if (chained) {
       const seed = result.nodes.find(node => node.id === 'seed')!.data.outputAssets ?? [];
@@ -229,13 +243,13 @@ for (const [route, scenario, localReason] of [
     assert.equal(image.mock.callCount(), expected + (chained && shared ? 1 : 0));
     assert.equal(outputs.length, expected);
     if (!valid) {
-      const reason = scenario === 'project rejected' ? 'cross_project' : missingFirst || scenario === 'missing last' ? 'missing'
-        : scenario === 'empty' ? 'empty' : 'corrupt';
+      const reason = rejected ? 'cross_project' : missingFirst || scenario === 'missing last' || savedReason === 'multiple' ? 'missing'
+        : scenario === 'empty' ? 'empty' : savedReason ?? 'corrupt';
       // Reference preflight checks the catalog before reading media. Frame preflight retains the read error.
       const message = mixed ? mixed.message : reference ? 'Frame Pair 最多支持 2 张输入图片'
         : formatMediaInputDiagnostics([
           { kind: 'image', relativePath: saved.relativePath, name: 'start.png', reason },
-          ...(scenario === 'corrupt and missing'
+          ...(multiple || scenario === 'corrupt and missing'
             ? [{ kind: 'image' as const, relativePath: missing.relativePath, name: missing.name, reason: 'missing' as const }] : []),
         ]).message;
       assert.ok(job.error?.includes(message), job.error);

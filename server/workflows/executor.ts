@@ -1368,6 +1368,7 @@ export class WorkflowExecutor {
           orderIdx: entry.orderIdx,
         });
       } catch (error) {
+        branch?.reserveMissingFrame(entry, plannedImageEntries);
         missingDirectImages.push({
           absPath: entry.ref.relativePath,
           kind: 'image',
@@ -1714,9 +1715,8 @@ export class WorkflowExecutor {
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
     const implicit = effectiveNode.type === 'video' && !effectiveNode.data.mode?.trim()
       ? await this.providers.implicitVideoModel?.(effectiveNode, canvas, plannedUpstreamNodeIds) : undefined;
-    const upstream = await this.collectUpstreamInputs(
-      project, canvas, effectiveNode, plannedUpstreamNodeIds, canAccessProject, signal, implicit, branch,
-    );
+    const upstream = await this.collectUpstreamInputs(project, canvas, effectiveNode, plannedUpstreamNodeIds,
+      canAccessProject, signal, implicit, branch);
     const combinedPrompt = await this.composePrompt(effectiveNode, upstream.promptParts);
     const hasDirectOrMissingImage = upstream.directImagePaths.length > 0 || upstream.missingDirectImages.length > 0;
     const hasDirectOrMissingVideo = upstream.videoClipPaths.length > 0 || upstream.missingVideos.length > 0;
