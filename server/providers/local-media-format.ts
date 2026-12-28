@@ -32,7 +32,10 @@ export function hasMediaExtension(filename: string) {
 /** Recognizes real video and audio by content, because an error response can carry any label. */
 export function isMediaContent(buffer: Buffer) {
   const head = buffer.toString('latin1', 0, 16);
-  if (signatures.some(signature => signature.test(head))) return true;
+  return signatures.some(signature => signature.test(head)) || isTransportStream(buffer);
+}
+
+export function isTransportStream(buffer: Buffer) {
   // Repeated text can put ASCII 'G' at every sync position. Look for binary data
   // in the sampled packets too. M2TS adds four bytes before each TS packet.
   return [[0, 188], [4, 192]].some(([start, size]) => buffer.length >= start + size * 2 &&

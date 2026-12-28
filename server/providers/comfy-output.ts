@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { hasMediaExtension, hasVideoExtension, isMediaContent } from './local-media-format.ts';
+import { hasMediaExtension, hasVideoExtension, isMediaContent, isTransportStream } from './local-media-format.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localImageMime } from './local-image-format.ts';
@@ -160,6 +160,9 @@ function comfyOutputMime(buffer: Buffer, header: string | null, filename: string
     if (/^(isom|iso[2-9]|mp4[12]|avc1|M4V )$/.test(brand)) return label === 'video/quicktime' ? label : 'video/mp4';
   }
   if (buffer.toString('hex', 0, 4) === '1a45dfa3' && buffer.subarray(0, 128).includes('webm')) return 'video/webm';
+  // MPEG program streams start with a pack header, unlike TS and M2TS packets.
+  if (buffer.length >= 12 && buffer.readUInt32BE(0) === 0x000001ba) return 'video/mpeg';
+  if (isTransportStream(buffer)) return 'video/mp2t';
   return label;
 }
 
@@ -200,9 +203,12 @@ function isVideoMime(format: unknown) {
   return typeof format === 'string' && /^(?:video\/|image\/gif$)/i.test(format.split(';')[0].trim());
 }
 
-// The file name or history format says video, whatever the /view response claims to be.
-function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
-  return isVideoMime(format) || /\.gif$/i.test(filename) || hasVideoExtension(filename.trim());
+function declaresVideo({ filename, format }: ComfyHistoryOutputItem, header: string | null) {
+  if (isVideoMime(format) || isVideoMime(header)) return true;
+  // A .ts sidecar can be TypeScript. Explicit video metadata still protects failed clips.
+  if (/\.ts$/i.test(filename) && [format, header].some(value => typeof value === 'string'
+    && /^(?:text\/plain|(?:text|application)\/(?:x-)?typescript)$/i.test(value.split(';')[0].trim()))) return false;
+  return /\.gif$/i.test(filename) || hasVideoExtension(filename.trim());
 }
 
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
@@ -231,7 +237,7 @@ export async function collectComfyOutputs(
         continue;
       }
       const { buffer, header, sourceUrl, status } = file;
-      const expectedClip = !image && (declaresVideo(item) || isVideoMime(header));
+      const expectedClip = !image && declaresVideo(item, header);
       // An empty HTTP 200 can be a placeholder. Never substitute a later clip or preview for a 204/205.
       if (expectedClip && (status === 204 || status === 205)) {
         throw Object.assign(new Error('Local generation completed without usable video output'), { code: 'LOCAL_OUTPUT_INVALID' });

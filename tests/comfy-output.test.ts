@@ -14,7 +14,7 @@ import { formatUserError } from '../web/src/utils/errorDisplay.ts';
 import { localMediaMessage } from '../web/src/i18n/local-media.ts';
 import { classifyTrackingError } from '../shared/tracking-config.ts';
 import { operationFailure } from '../server/workflows/http-jobs.ts';
-import { gif, jpeg, localErrorPages, mkv, mov, transportStream, webm, webp } from './fixtures/local-output.ts';
+import { gif, jpeg, localErrorPages, mkv, mov, mpeg, transportStream, webm, webp } from './fixtures/local-output.ts';
 
 beforeEach(t => { if ('mock' in t) isolateLocalWorkflows(t); });
 
@@ -414,6 +414,7 @@ async function savedClipBatch(t: TestContext, engine: string, status: number, ty
   const files: Candidate[] = clips.map((body, i) => [i + '.mp4', body, 'video/mp4', status, type]);
   if (first) {
     if (first.mime === 'image/gif') clips[0] = gif;
+    if (first.filename === 'scene.mpeg') clips[0] = mpeg;
     files[0] = [first.filename, clips[0], first.mime, status, type, first.formats?.[0]];
     if (first.formats) files.push([first.filename, clips[0], first.mime, status, type, first.formats[1]]);
   }
@@ -461,6 +462,19 @@ for (const engine of ['comfyui', 'freevideo']) {
 }
 
 for (const engine of ['comfyui', 'freevideo']) {
+  it(`${engine} skips TypeScript sidecars and keeps MPEG transport streams in order`, async t => {
+    const source = Buffer.from('export const count = 2;');
+    const ts = transportStream(188), m2ts = transportStream(192);
+    const opts = await workflow(t, [
+      ['code.ts', source, 'text/plain; charset=utf-8'],
+      ['clip.ts', ts],
+      ['helpers.ts', source, 'application/octet-stream', 200, 'output', 'application/typescript'],
+      ['clip.m2ts', m2ts, 'application/octet-stream'],
+    ]);
+    const result = await generateLocalVideo({ ...opts, notes: 'engine=' + engine });
+    assert.deepEqual(result.outputs.map(o => o.buffer), [ts, m2ts]);
+  });
+
   for (const status of [204, 205]) {
     it(`${engine} skips HTTP ${status} sidecars and empty HTTP 200 placeholders beside a saved clip`, async t => {
       const opts = await workflow(t, [
@@ -478,6 +492,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       { filename: 'render', formats: [undefined, 'video/mp4'] },
       { filename: 'render', formats: ['video/mp4', undefined] },
       { filename: 'scene.mpeg' },
+      { filename: 'scene.mpeg', mime: 'application/octet-stream' },
       { filename: 'animation', mime: 'image/gif' },
       { filename: '.mp4' },
     ] as const) {

@@ -1,3 +1,4 @@
+import { inflateSync } from 'node:zlib';
 import { makeValidJpeg } from './media.ts';
 
 export const jpeg = makeValidJpeg();
@@ -6,6 +7,12 @@ export const webp = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh
 export const mov = Buffer.from('0000001466747970717420200000020071742020', 'hex');
 export const webm = Buffer.from('1a45dfa39f4286810142f7810142f2810442f381084282847765626d4287810242858102', 'hex');
 export const mkv = Buffer.from('1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b614287810442858102', 'hex');
+
+// FFmpeg -f lavfi -i color=blue:s=32x32:r=25 -frames:v 5 -c:v mpeg2video -f vob scene.mpeg
+export const mpeg = inflateSync(Buffer.from(
+  'eJxjYGDc5cLAwsDC2JZ2/gcDA+NuBs7DxukMiv8fPHgG5D5geNBwkM+Qgbl6oyADc/xEgYRn/4HCm5kYFIT//38gAWRvFeli' +
+  'YGQAAsYdDBwMDgwgDv9/kFlb+/9/dmwAMhiFf7pqen/nPrvTK0gJyGdC4zMwhP//DVK4tVEeqkOo8gBIIYRiYJhOQP46fnlG' +
+  'cbzy+9i+/x8Fo2AUjIJRMApGDgAAbLo8Rw==', 'base64'));
 
 export function transportStream(packet: 188 | 192) {
   const stream = Buffer.alloc(packet * 5, 0xff);
