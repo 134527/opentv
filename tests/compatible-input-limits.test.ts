@@ -9,6 +9,10 @@ import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { createWorkflowProviderAdapter, ModelUnavailableError } from '../server/providers/store.ts';
 import { createServer } from './fixtures/server.ts';
 import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
+import { mutationMessage } from '../server/mcp/tool-failure.ts';
+import { operationFailure } from '../server/workflows/http-jobs.ts';
+import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 
 test('frame references count once and the declared boundary is inclusive', () => {
   const [model] = compatibleCatalog({ providerId: 'studio', baseUrl: 'https://studio.invalid/v1' },
@@ -109,9 +113,14 @@ test('video preflight counts planned references before upstream image submission
   assert.ok(calls.every(url => url.endsWith('/models')));
 });
 
-async function frameWorkflow(t: TestContext, limit: number | null) {
+async function frameWorkflow(t: TestContext, limit: number | null, engine?: 'comfyui' | 'freevideo') {
   const { studio, providerId, model, project, canvas, inputAssets } = await setup(t, limit);
   const ids = [project.id, canvas.id] as const;
+  const channel = engine ? { providerId: 'local-minimax-h3', model: 'local/minimax-h3-ref2va' } : { providerId, model: 'clip' };
+  if (engine) await studio.providers.upsertProvider({
+    id: channel.providerId, name: 'Local', kind: 'local-video', baseUrl: 'http://127.0.0.1:8188',
+    enabled: true, notes: 'engine=' + engine,
+  });
   const adapter = createWorkflowProviderAdapter(studio.providers);
   const calls: string[] = [];
   t.mock.method(adapter, 'generateImage', async ({ prompt }: { prompt: string }) => {
@@ -130,7 +139,7 @@ async function frameWorkflow(t: TestContext, limit: number | null) {
   })).node.id;
   const video = async (source: string, mode: string) => {
     const { node } = await studio.store.addNode(...ids, { type: 'video', data: {
-      providerId, model: 'clip', prompt: 'Rain', mode,
+      ...channel, prompt: 'Rain', mode,
     } });
     await studio.store.connectNodes(...ids, { source, target: node.id,
       targetHandle: mode === 'image-to-video' ? 'first_frame' : 'ref_image' });
@@ -141,7 +150,7 @@ async function frameWorkflow(t: TestContext, limit: number | null) {
       description: '', visualPrompt: '', refAssetPath, refNodeId }] });
     await studio.store.updateCanvas(...ids, { consistencyLock: { locked: true, characterIds: ['hero'] } });
   };
-  return { calls, references, image, video, lock, inputAssets, store: studio.store, ids, providerId, run: (stopOnError: boolean) =>
+  return { adapter, calls, references, image, video, lock, inputAssets, store: studio.store, ids, providerId, run: (stopOnError: boolean) =>
     executor.runWorkflow(...ids, { all: true, stopOnError, concurrency: 1 }) };
 }
 
@@ -253,3 +262,88 @@ test('continuing preserves independent and shared images while skipping unused b
   assert.match(job.error ?? '', frameError);
   assert.deepEqual(calls.sort(), ['Independent', 'Shared', 'Shared', 'reference-to-video']);
 });
+
+function customVideoSlots(t: TestContext, ...slots: number[]) {
+  isolateLocalWorkflows(t).OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify(Object.fromEntries(slots.map(i =>
+    [String(i), { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_' + i + '}}' } }])));
+}
+
+for (const engine of ['comfyui', 'freevideo'] as const) {
+  for (const slots of [[1], [1, 3]]) {
+    test(`${engine} reports the custom slot error before generating a batch for slots ${slots.join(', ')}`, async t => {
+      customVideoSlots(t, ...slots);
+      const { calls, image, video, run } = await frameWorkflow(t, 4, engine);
+      await video(await image('Batch', 2), 'reference-to-video');
+      await assert.rejects(run(true), error => {
+        const message = mutationMessage(error, 'check_state', false);
+        assert.match(message, /one slot per reference image/);
+        assert.match(message, /连续编号/);
+        assert.deepEqual(operationFailure(error), { status: 400, code: 'node_validation_error', reason: 'video_ref_slot_limit' });
+        assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'input');
+        return true;
+      });
+      assert.deepEqual(calls, []);
+    });
+
+    test(`${engine} skips a batch that cannot fit custom reference slots ${slots.join(', ')}`, async t => {
+      customVideoSlots(t, ...slots);
+      const { calls, image, video, run } = await frameWorkflow(t, 4, engine);
+      await video(await image('Batch', 2), 'reference-to-video');
+      await image('Independent', 1);
+      const { job } = await run(false);
+      assert.deepEqual(calls, ['Independent']);
+      assert.match(job.error ?? '', /one slot per reference image/);
+    });
+  }
+
+  test(`${engine} explains unfilled custom slots without discarding a possible multi-image response`, async t => {
+    customVideoSlots(t, 1, 2);
+    const { calls, image, video, run } = await frameWorkflow(t, 4, engine);
+    await video(await image('Sheet', 1), 'reference-to-video');
+    await assert.rejects(run(true), error => {
+      assert.deepEqual(operationFailure(error), { status: 400, code: 'node_validation_error', reason: 'video_ref_unfilled_slots' });
+      const message = mutationMessage(error, 'check_state', false);
+      assert.match(message, /more slots than reference images.*REF_IMAGE_1/);
+      assert.match(message, /补充参考图/);
+      assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'input');
+      return true;
+    });
+    assert.deepEqual(calls, []);
+    const { job } = await run(false);
+    assert.deepEqual(calls, ['Sheet']);
+    assert.match(job.error ?? '', /more slots than reference images/);
+  });
+
+  test(`${engine} can fill two custom slots from a single image request`, async t => {
+    customVideoSlots(t, 1, 2);
+    const { adapter, image, video, references, run } = await frameWorkflow(t, 4, engine);
+    const generate = t.mock.method(adapter, 'generateImage', async () => ({
+      outputs: [1, 2].map(i => ({ buffer: makeValidPng(i), mimeType: 'image/png' })), model: 'gpt-image-2',
+    }));
+    await video(await image('Sheet', 1), 'reference-to-video');
+    const { job } = await run(false);
+    assert.equal(job.status, 'completed', job.error);
+    assert.equal(generate.mock.callCount(), 1);
+    assert.deepEqual(references.map(paths => paths.length), [2]);
+  });
+
+  test(`${engine} keeps the shared batch for the custom video that accepts it`, async t => {
+    customVideoSlots(t, 1, 2);
+    const { calls, references, image, video, store, ids, run } = await frameWorkflow(t, 4, engine);
+    const shared = await image('Shared', 2);
+    const extra = await image('Unused', 1);
+    const blocked = await video(shared, 'reference-to-video');
+    await store.connectNodes(...ids, { source: extra, target: blocked, targetHandle: 'ref_image' });
+    await video(shared, 'reference-to-video');
+    await image('Independent', 1);
+
+    const { job, canvas } = await run(false);
+    assert.match(job.error ?? '', /one slot per reference image/);
+    assert.match(canvas.nodes.find(n => n.id === blocked)?.data.errorMessage ?? '', /one slot per reference image/);
+    assert.equal(canvas.nodes.find(n => n.id === extra)?.data.status, 'idle');
+    assert.deepEqual(calls.sort(), ['Independent', 'Shared', 'Shared', 'reference-to-video']);
+    const outputs = canvas.nodes.find(n => n.id === shared)!.data.outputAssets!;
+    const paths = await Promise.all(outputs.map(o => store.resolveAssetAbsolutePath(ids[0], o.relativePath)));
+    assert.deepEqual(references, [paths]);
+  });
+}
