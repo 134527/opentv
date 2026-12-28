@@ -1,11 +1,13 @@
 import { actionBlockMessage, type ActionBlockReason } from '../../shared/agent-action.ts';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { AgentCanvasReceipt, CanvasDocument, AgentExecutionMode, AgentExplicitSettings, AgentSession, WorkflowJob } from '../../shared/types.ts';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
-import { computeStructuralCanvasRevision } from '../projects/canvas-revision.ts';
+import { canonicalCanvasJson, computeStructuralCanvasRevision } from '../projects/canvas-revision.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import type { RequestTrackingContext } from '../tracking.ts';
 import type { RunNodeOptions } from '../workflows/executor.ts';
+import { transientExecutionKeys } from '../workflows/node-status.ts';
 import { TurnProgress } from './turn-progress.ts';
 
 export { computeStructuralCanvasRevision } from '../projects/canvas-revision.ts';
@@ -75,6 +77,39 @@ export function isConflictBlockedTool(name: string): boolean {
   return !readTools.has(norm) && norm !== 'cancel_job';
 }
 
+type EditHistory = { before: CanvasDocument; after: CanvasDocument };
+
+// Layout and execution state may change between writes without blocking this turn.
+// Rebase those changes only for the receipt. Never mutate the revision snapshots.
+function receiptBaseline(history: EditHistory | undefined, current: CanvasDocument): CanvasDocument {
+  if (!history) return current;
+  const { before, after } = history;
+  if (after.revision === current.revision) return before;
+
+  const previous = new Map(after.nodes.map(node => [node.id, node]));
+  const live = new Map(current.nodes.map(node => [node.id, node]));
+  const nodes = before.nodes.map(node => {
+    const last = previous.get(node.id);
+    const next = live.get(node.id);
+    if (!last || !next) return node;
+    const base = { ...node };
+    if (last.position?.x !== next.position?.x || last.position?.y !== next.position?.y) base.position = next.position;
+    for (const key of ['width', 'height'] as const) {
+      if (last[key] === next[key]) continue;
+      if (next[key] === undefined) delete base[key];
+      else base[key] = next[key];
+    }
+    for (const key of transientExecutionKeys) {
+      if (isDeepStrictEqual(last.data[key], next.data[key])) continue;
+      if (base.data === node.data) base.data = { ...node.data };
+      if (next.data[key] === undefined) delete base.data[key];
+      else base.data[key] = next.data[key];
+    }
+    return base;
+  });
+  return { ...before, nodes };
+}
+
 function canvasChanges(before: CanvasDocument, after: CanvasDocument): AgentCanvasReceipt {
   const old = new Map(before.nodes.map(node => [node.id, node]));
   const current = new Set(after.nodes.map(node => node.id));
@@ -84,7 +119,12 @@ function canvasChanges(before: CanvasDocument, after: CanvasDocument): AgentCanv
     kind: 'edited', name: after.name, canvasId: after.id, revision: after.revision!,
     changes: {
       added: after.nodes.filter(node => !old.has(node.id)).map(node => node.id),
-      updated: after.nodes.filter(node => old.has(node.id) && JSON.stringify(old.get(node.id)) !== JSON.stringify(node)).map(node => node.id),
+      updated: after.nodes.filter(node => {
+        const previous = old.get(node.id);
+        if (!previous || isDeepStrictEqual(previous, node)) return false;
+        // Cleared fields and signed zero can differ in memory but save identically.
+        return canonicalCanvasJson(previous) !== canonicalCanvasJson(node);
+      }).map(node => node.id),
       deleted: before.nodes.filter(node => !current.has(node.id)).map(node => node.id),
       connected: [...edges].filter(id => !oldEdges.has(id)),
       disconnected: [...oldEdges].filter(id => !edges.has(id)),
@@ -107,7 +147,7 @@ export class TurnGuard {
   private selectedWorkflow = false;
   private readonly videos: NonNullable<RunNodeOptions['videoRuns']> = new Map();
   private readonly onReceipt?: (receipt: AgentCanvasReceipt) => void;
-  private beforeEdit?: CanvasDocument;
+  private editHistory?: EditHistory;
   private revisionConflictCurrent?: string;
   get revisionConflict() { return this.revisionConflictCurrent !== undefined; }
   get conflictCurrentRevision() { return this.revisionConflictCurrent ?? ''; }
@@ -515,10 +555,10 @@ export class TurnGuard {
         if (!layoutMutation && after && existingNodeLayoutChanged(canvas, after)) {
           this.layoutDrifted = true;
         }
-        if (this.onReceipt && canvasWrites.has(name) && !executeTools.has(name)) {
-          // Report committed graph changes only. A later writer must never be credited to this turn.
-          this.beforeEdit ??= canvas;
-          if (after) this.onReceipt(canvasChanges(this.beforeEdit, after));
+        if (after && this.onReceipt && canvasWrites.has(name) && !executeTools.has(name)) {
+          const before = receiptBaseline(this.editHistory, canvas);
+          this.editHistory = { before, after };
+          this.onReceipt(canvasChanges(before, after));
         }
       }
       return result;
