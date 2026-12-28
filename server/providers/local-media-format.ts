@@ -1,6 +1,7 @@
-const mediaExtensions = new Set(('3g2 3gp aac ac3 aif aiff amr ape asf au avi caf dts eac3 f4v flac flv h264 h265 hevc ivf m2ts m2v m4a m4b m4v ' +
-  'mid midi mka mkv mov mp2 mp3 mp4 mpa mpeg mpg mts mxf oga ogg ogv opus rm rmvb tak tta ts vob w64 wav webm wma wmv wv y4m')
-  .split(' ').map(extension => '.' + extension));
+const videoExtensions = new Set(('3g2 3gp asf avi f4v flv h264 h265 hevc ivf m2ts m2v m4v mkv mov mp4 mpeg mpg mts mxf ' +
+  'ogv rm rmvb ts vob webm wmv y4m').split(' '));
+const audioExtensions = new Set(('aac ac3 aif aiff amr ape au caf dts eac3 flac m4a m4b mid midi mka mp2 mp3 mpa oga ogg ' +
+  'opus tak tta w64 wav wma wv').split(' '));
 
 const signatures = [
   // Containers: RIFF, AIFF, QuickTime and MP4, Matroska, ASF, Ogg, FLV, MXF, RealMedia, CAF, IVF.
@@ -14,9 +15,18 @@ const signatures = [
   /^\0\0\x01[\xb0\xb3\xba]/, /^\0\0\0?\x01[\x06\x09\x27\x40\x42\x46\x67]/,
 ];
 
+function mediaExtension(filename: string) {
+  return /\.([^.\\/]+)$/.exec(filename.toLowerCase())?.[1] ?? '';
+}
+
+export function hasVideoExtension(filename: string) {
+  return videoExtensions.has(mediaExtension(filename));
+}
+
 /** The file name alone identifies video or audio. */
 export function hasMediaExtension(filename: string) {
-  return mediaExtensions.has(/\.[^.\\/]+$/.exec(filename.toLowerCase())?.[0] ?? '');
+  const extension = mediaExtension(filename);
+  return videoExtensions.has(extension) || audioExtensions.has(extension);
 }
 
 /** Recognizes real video and audio by content, because an error response can carry any label. */

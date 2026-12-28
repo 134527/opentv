@@ -25,7 +25,7 @@ type Candidate = [
   type?: string | null, format?: string,
 ];
 
-async function workflow(t: TestContext, files: Candidate[], onView?: () => void, duplicate = false) {
+async function workflow(t: TestContext, files: Candidate[], onView?: (filename: string) => void, duplicate = false) {
   const outputs = Object.fromEntries(files.map(([filename, , , , type, format], index) => [
     index, { [filename.endsWith('.png') ? 'images' : 'videos']: [{ filename, type, format }] },
   ]));
@@ -39,8 +39,8 @@ async function workflow(t: TestContext, files: Candidate[], onView?: () => void,
     if (url.pathname === '/object_info') return res.end(JSON.stringify({ FreeVideoGenerate: {}, SaveVideo: {} }));
     if (url.pathname === '/object_info/MiniMaxH3ImageGenerate') return res.end(JSON.stringify({ MiniMaxH3ImageGenerate: {} }));
     if (url.pathname === '/view') {
-      onView?.();
-      const [, body, mime, status = 200] = files.find(([name]) => name === url.searchParams.get('filename'))!;
+      const [filename, body, mime, status = 200] = files.find(([name]) => name === url.searchParams.get('filename'))!;
+      onView?.(filename);
       if (status === 'disconnect') return res.destroy();
       if (status === 'truncated') {
         res.writeHead(200, { 'Content-Length': body.length + 1, Connection: 'close' });
@@ -401,7 +401,8 @@ it('keeps the previous clip when a ComfyUI video download returns an error docum
   assert.deepEqual((await retry()).outputs.map(o => o.buffer), [mp4, mp4]);
 });
 
-async function savedClipBatch(t: TestContext, engine: string, status: number, type: Candidate[4]) {
+async function savedClipBatch(t: TestContext, engine: string, status: number, type: Candidate[4],
+  first?: { filename: string; mime?: string; formats?: readonly (string | undefined)[] }) {
   const dir = await mkdtemp(join(tmpdir(), 'comfy-clips-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths = ['take.mp4', 'take-2.mp4', 'take-3.mp4'].map(name => join(dir, name));
@@ -411,7 +412,13 @@ async function savedClipBatch(t: TestContext, engine: string, status: number, ty
   const clips = paths.map((_, i) => clip(i + 10));
   await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
   const files: Candidate[] = clips.map((body, i) => [i + '.mp4', body, 'video/mp4', status, type]);
-  const { baseUrl } = await workflow(t, files);
+  if (first) {
+    if (first.mime === 'image/gif') clips[0] = gif;
+    files[0] = [first.filename, clips[0], first.mime, status, type, first.formats?.[0]];
+    if (first.formats) files.push([first.filename, clips[0], first.mime, status, type, first.formats[1]]);
+  }
+  const views: string[] = [];
+  const { baseUrl } = await workflow(t, files, name => views.push(name));
   const service = new ProviderService(join(dir, 'config.json'));
   const id = 'local-minimax-h3';
   await service.upsertProvider({ id, kind: 'local-video', name: 'Test', enabled: true, baseUrl, notes: 'engine=' + engine });
@@ -419,7 +426,7 @@ async function savedClipBatch(t: TestContext, engine: string, status: number, ty
     model: 'local-h3', prompt: 'blue', providerId: id, requiredProviderId: id, saveToPath: paths[0],
   });
   const saved = () => Promise.all(paths.map(path => readFile(path)));
-  return { paths, previous, clips, files, run, saved };
+  return { paths, previous, clips, files, run, saved, views };
 }
 
 for (const engine of ['comfyui', 'freevideo']) {
@@ -455,6 +462,41 @@ for (const engine of ['comfyui', 'freevideo']) {
 
 for (const engine of ['comfyui', 'freevideo']) {
   for (const status of [204, 205]) {
+    it(`${engine} skips HTTP ${status} sidecars and empty HTTP 200 placeholders beside a saved clip`, async t => {
+      const opts = await workflow(t, [
+        ['metadata.json', Buffer.alloc(0), 'application/json', status],
+        ['audio.wav', Buffer.alloc(0), 'audio/wav', status],
+        ['placeholder.mpeg', Buffer.alloc(0), undefined, 200],
+        ['clip.mp4', mp4],
+        ['preview.mp4', Buffer.alloc(0), 'video/mp4', status, 'temp'],
+      ]);
+      const result = await generateLocalVideo({ ...opts, notes: 'engine=' + engine });
+      assert.deepEqual(result.outputs.map(o => o.buffer), [mp4]);
+    });
+
+    for (const first of [
+      { filename: 'render', formats: [undefined, 'video/mp4'] },
+      { filename: 'render', formats: ['video/mp4', undefined] },
+      { filename: 'scene.mpeg' },
+      { filename: 'animation', mime: 'image/gif' },
+      { filename: '.mp4' },
+    ] as const) {
+      it(`${engine} preserves takes and retries ${JSON.stringify(first)} after HTTP ${status}`, async t => {
+        const { previous, clips, files, run, saved, views } = await savedClipBatch(t, engine, 200, 'output', first);
+        files[0][1] = Buffer.alloc(0);
+        files[0][3] = status;
+        await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await saved(), previous);
+        assert.deepEqual(views, [first.filename]);
+
+        views.length = 0;
+        files[0][1] = clips[0];
+        files[0][3] = 200;
+        await run();
+        assert.deepEqual(await saved(), clips);
+        assert.deepEqual(views, [first.filename, '1.mp4', '2.mp4']);
+      });
+    }
     for (const slot of [0, 1]) {
       it(`${engine} preserves all takes on HTTP ${status} at slot ${slot} and saves a complete retry`, async t => {
         const { previous, clips, files, run, saved } = await savedClipBatch(t, engine, 200, 'output');

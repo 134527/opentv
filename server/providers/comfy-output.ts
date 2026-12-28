@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { hasMediaExtension, isMediaContent } from './local-media-format.ts';
+import { hasMediaExtension, hasVideoExtension, isMediaContent } from './local-media-format.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localImageMime } from './local-image-format.ts';
@@ -112,8 +112,7 @@ export function extractComfyOutputs(
     ? ['images', 'files', 'gifs', 'videos', 'video']
     : ['videos', 'video', 'gifs', 'files', 'images'];
 
-  const found: ComfyHistoryOutputItem[] = [];
-  const seen = new Set<string>();
+  const found = new Map<string, ComfyHistoryOutputItem>();
   for (const nodeOut of Object.values(outputsObj)) {
     if (!nodeOut || typeof nodeOut !== 'object') continue;
     for (const k of keys) {
@@ -122,13 +121,16 @@ export function extractComfyOutputs(
       for (const item of list) {
         if (!item || typeof item.filename !== 'string') continue;
         const key = `${item.type || 'output'}\0${item.subfolder || ''}\0${item.filename}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        found.push(item);
+        const first = found.get(key);
+        if (!first) found.set(key, item);
+        // Keep the original position even if only a later reference identifies the clip.
+        else if (!preferImages && isVideoMime(item.format) && !isVideoMime(first.format)) {
+          found.set(key, { ...first, format: item.format });
+        }
       }
     }
   }
-  return found;
+  return [...found.values()];
 }
 
 function inferMimeTypeFromFilename(filename: string): string {
@@ -193,12 +195,14 @@ function isText(buffer: Buffer) {
     || /^(?:[\t\n\r -~\xa0-\xff]\0)+$/.test(prefix) || /^(?:\0[\t\n\r -~\xa0-\xff])+$/.test(prefix);
 }
 
+function isVideoMime(format: unknown) {
+  // ComfyUI also exports animated GIFs as video.
+  return typeof format === 'string' && /^(?:video\/|image\/gif$)/i.test(format.split(';')[0].trim());
+}
+
 // The file name or history format says video, whatever the /view response claims to be.
 function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
-  const mime = typeof format === 'string' ? format.split(';')[0].trim().toLowerCase() : undefined;
-  // ComfyUI also exports animated GIFs as video.
-  return /^(?:video\/|image\/gif$)/.test(mime ?? '') || /\.gif$/i.test(filename)
-    || classifyDroppedFile(filename)?.assetKind === 'video';
+  return isVideoMime(format) || /\.gif$/i.test(filename) || hasVideoExtension(filename.trim());
 }
 
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
@@ -227,7 +231,7 @@ export async function collectComfyOutputs(
         continue;
       }
       const { buffer, header, sourceUrl, status } = file;
-      const expectedClip = !image && (declaresVideo(item) || /^video\//i.test(header?.trim() ?? ''));
+      const expectedClip = !image && (declaresVideo(item) || isVideoMime(header));
       // An empty HTTP 200 can be a placeholder. Never substitute a later clip or preview for a 204/205.
       if (expectedClip && (status === 204 || status === 205)) {
         throw Object.assign(new Error('Local generation completed without usable video output'), { code: 'LOCAL_OUTPUT_INVALID' });
