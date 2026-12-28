@@ -108,6 +108,7 @@ import {
   CanvasSelectionBar,
   CanvasZoomBottomBar,
   SelectedNodeDockOverlay,
+  useCanvasPointer,
 } from './CanvasViewportOverlays';
 import { estimateDockHeight } from './dockAnchor';
 import { MediaLightbox } from './MediaLightbox';
@@ -282,6 +283,7 @@ const CanvasInner: React.FC = () => {
   const rfStore = useStoreApi();
   const nodesInitialized = useNodesInitialized();
   const stageRef = useRef<HTMLDivElement>(null);
+  useCanvasPointer(stageRef);
   // Mounted products place the viewport and portal container under one private root.
   const productRoot = React.use(PortalContainer)?.parentElement;
   useEffect(() => guardCanvasDeletion(stageRef.current, useAppStore.getState, productRoot), [productRoot]);
@@ -1813,9 +1815,7 @@ const CanvasInner: React.FC = () => {
           onConnect={handleConnect}
           onConnectStart={handleConnectStart}
           onConnectEnd={handleConnectEnd}
-          onMoveStart={(event) => {
-            if (event) dismissCanvasMenus();
-          }}
+          onMoveStart={event => { if (event) dismissCanvasMenus(); }}
           connectOnClick={false}
           connectionDragThreshold={5}
           deleteKeyCode={checkingDraft ? null : ['Backspace', 'Delete']}
