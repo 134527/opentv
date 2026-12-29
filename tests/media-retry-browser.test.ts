@@ -58,6 +58,17 @@ for (const enabled of [true, false]) {
               : ['结果未确认，请先核对订单。', 'Result unconfirmed. Check the order first.'];
             assert.equal(await page.$eval('.otv-node-error-summary', el => el.textContent), expected[index]);
           }
+          const help = '[data-testid="media-order-help"]';
+          if (['retry', 'expired', 'check', 'lookup', 'charged'].includes(status)) {
+            assert.match(await page.$eval(help, el => el.textContent!), index ? /OpenDesign.*Usage/ : /OpenDesign.*用量/);
+          } else assert.equal(await page.$(help), null);
+          if (['lookup', 'charged'].includes(status)) {
+            assert.ok(await page.$eval('.otv-media-retry-actions button', el =>
+              el.getBoundingClientRect().bottom <= el.closest('.otv-param-dock')!.getBoundingClientRect().bottom));
+          }
+          if (status === 'charged') {
+            assert.equal(await page.$eval('.otv-node-error-summary', el => el.textContent), mediaRetryCopy[locale].charged);
+          }
           if (status === 'off') {
             assert.match(await page.$eval('.otv-node-error-summary', el => el.textContent!), /频繁|too many|rate limit/i);
           }
@@ -75,6 +86,21 @@ for (const enabled of [true, false]) {
             await page.evaluate(() => document.fonts.ready);
             await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
             await page.screenshot({ path: path.join(screenshots, locale + '-' + status + '.png') });
+          }
+          if (status === 'lookup' || status === 'charged') {
+            const id = status === 'lookup' ? 'accepted' : 'img-4';
+            assert.ok((await page.$eval(help, el => el.textContent!)).includes(id));
+            await page.evaluate(() => {
+              Object.defineProperty(navigator, 'clipboard', { value: {
+                writeText: async (text: string) => { document.body.dataset.copied = text; },
+              } });
+            });
+            await page.click('[data-testid="copy-media-task"]');
+            assert.equal(await page.evaluate(() => document.body.dataset.copied), id);
+          }
+          if (status === 'lookup') {
+            await page.click('[data-testid="media-account-settings"]');
+            await page.waitForSelector('[data-testid="settings-opendesign-go-link"]', { timeout: 5000 });
           }
           if (!enabled) {
             assert.equal(await page.$('[data-testid="media-retry"]'), null);
@@ -115,6 +141,53 @@ for (const enabled of [true, false]) {
       await show('partial');
       const id = state.requests[0].key!.split('-b0-')[0];
       assert.deepEqual(state.requests.map(r => r.key), ['-b0-r0', '-b1-r0', '-b1-r1', '-b2-r0'].map(k => id + k));
+      state.imageTerminal = 'failed';
+      state.imageFailureCost = 0.26;
+      await assert.rejects(executor.runNode(...args));
+      await t.test('charged red strip', () => show('charged'));
     } finally { await browser.close(); }
   });
 }
+
+test('a pending custom video receipt points back to its provider after a model switch', async t => {
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+  const { studio, createVideoNode } = await createQuotaFixture(t, { mediaBatches: true });
+  const { store } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Sunrise' });
+  const node = createVideoNode('film', 'Sunrise', 'Sunrise at sea');
+  await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+  await store.addProjectCost(project.id, 0, {
+    id: 'order', taskId: 'custom-123', canvasId: canvas.id, nodeId: node.id, status: 'pending',
+    compatible: { providerId: 'custom', protocol: 'openai-videos' }, accountHash: 'fixture',
+    take: { id: 'take', createdAt: '', modelId: 'custom-model', prompt: 'Sunrise' },
+  });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  try {
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      await studio.providers.updateUserSettings({ locale });
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1100, height: 840 });
+      await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+      const selector = '.react-flow__node[data-id="film"]';
+      await page.waitForSelector(selector);
+      await page.$eval(selector, element => (element as HTMLElement).click());
+      const help = '[data-testid="media-order-help"]';
+      await page.waitForSelector(help, { timeout: 5000 });
+      const message = await page.$eval(help, el => el.textContent!);
+      assert.ok(message.includes(mediaRetryCopy[locale].byok));
+      assert.ok(!message.includes('OpenDesign') && message.includes('custom-123'));
+      await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { value: undefined }); });
+      await page.click('[data-testid="copy-media-task"]');
+      assert.ok((await page.$eval(help, el => el.textContent!)).includes(mediaRetryCopy[locale].manual));
+      if (screenshots) {
+        await page.$eval(help, element => element.scrollIntoView({ block: 'nearest' }));
+        await page.waitForNetworkIdle();
+        await page.$eval(help, element => element.scrollIntoView({ block: 'nearest' }));
+        await mkdir(screenshots, { recursive: true });
+        await page.screenshot({ path: path.join(screenshots, locale + '-byok.png') });
+      }
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});

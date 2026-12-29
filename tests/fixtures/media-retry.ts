@@ -25,7 +25,14 @@ export async function setup(t: TestContext, kind: 'video' | 'image', batchCount 
     const response = await app.request(url + '/media-retry');
     assert.equal(response.status, 200);
     const result = await response.json() as { retry: MediaRetry | null };
-    if (result.retry) assert.deepEqual(Object.keys(result.retry).sort(), ['remaining', 'state', 'total', 'version']);
+    if (result.retry) {
+      const expected = ['remaining', 'state', 'total', 'version'];
+      if (['lookup', 'charged'].includes(result.retry.state)) {
+        expected.push('taskId');
+        assert.ok(result.retry.taskId?.trim());
+      }
+      assert.deepEqual(Object.keys(result.retry).sort(), expected.sort());
+    }
     return result.retry;
   };
   const choose = async (action: MediaChoice['action'] = 'fill') => {

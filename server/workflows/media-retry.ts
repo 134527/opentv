@@ -25,6 +25,7 @@ type Snapshot = Owner & {
   saved: number;
   blocked?: boolean;
   charged?: boolean;
+  chargedTaskId?: string;
   pending?: { taskId?: string; firstSubmittedAt?: number };
   video?: VideoOrder;
   retire?: (job: string) => void;
@@ -43,14 +44,14 @@ function imageSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   if (!image) return;
   const { batch, retire } = image;
   const { items, total } = batch;
-  const charged = items.some(chargedImage);
+  const charged = items.find(chargedImage);
   const pending = items.filter(unresolved);
   if (total < 2 && !charged && !(automatic && pending.length) &&
       !(items[0]?.status === 'failed' && otherProvider(node))) return;
   const saved = items.filter(i => i.status === 'saved').length;
   if (!pending.length && saved === total) return;
   return {
-    ...batch, retire, charged, records: items, saved, pending: pending[0], prior: [],
+    ...batch, retire, charged: !!charged, chargedTaskId: charged?.taskId, records: items, saved, pending: pending[0], prior: [],
     blocked: pending.length > 1 || items.length !== total || items.some((item, i) =>
       item.index !== i || (item.status === 'saved' ? i >= saved : !['failed', 'unknown', 'submitted', 'unsubmitted'].includes(item.status)) ||
       (pending.length && i === saved && item !== pending[0])),
@@ -93,7 +94,7 @@ function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   }
   if (!open && !blocked && prior.length === batch.total) return;
   return {
-    ...last, ...batch, charged, records, prior, saved: prior.length, video: last,
+    ...last, ...batch, charged, chargedTaskId: last.taskId, records, prior, saved: prior.length, video: last,
     blocked: blocked || !!open && open !== last,
     pending: open && { taskId: open.taskId, firstSubmittedAt: open.batch?.firstSubmittedAt },
   };
@@ -145,6 +146,8 @@ export async function mediaRetry(store: ProjectStore, projectId: string, canvasI
   }
   const version = digest(JSON.stringify([projectId, canvasId, nodeId, node.type, node.data.lastJobId, key, state, snapshot.records]));
   const view: MediaRetry = { version, state, total, remaining: same ? total - saved : total };
+  const taskId = state === 'lookup' ? pending?.taskId : state === 'charged' ? snapshot.chargedTaskId : undefined;
+  if (typeof taskId === 'string' && taskId.trim()) view.taskId = taskId;
   return { view, key, prior, video, saved, inputs, retire };
 }
 

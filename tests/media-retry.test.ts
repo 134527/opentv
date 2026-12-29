@@ -186,6 +186,29 @@ test('unknown images require the original workspace and cannot be filled after e
   } finally { db.close(); }
 });
 
+for (const kind of ['image', 'video'] as const) {
+  for (const status of ['lookup', 'charged'] as const) {
+    test(kind + ' exposes only the original owner’s ' + status + ' task ID', async t => {
+      const { state, submit, view } = await setup(t, kind, 2);
+      if (status === 'charged') {
+        state.imageTerminal = 'failed';
+        state.imageFailureCost = 0.26;
+        state.pollHandler = () => ({ status: 'failed', actual_cost_usd: 0.26 });
+      } else {
+        state.pollFailure = { status: 401, body: {} };
+        state.imagePollUnauthorized = true;
+      }
+      assert.ok(!(await submit()).ok);
+      const preview = await view();
+      assert.equal(preview?.state, status);
+      assert.equal(preview.taskId, kind === 'image' ? 'img-1' : 'vwt_1');
+      await state.switchAccount();
+      assert.equal((await view())?.state, 'check');
+      assert.equal((await view())?.taskId, undefined);
+    });
+  }
+}
+
 test('a charged video failure never permits regeneration under another account', async t => {
   const { state, submit, choose, view, keys } = await setup(t, 'video', 2);
   state.pollHandler = () => ({ status: 'failed', actual_cost_usd: 0.26 });

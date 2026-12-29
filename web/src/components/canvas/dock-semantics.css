@@ -697,6 +697,23 @@
   overflow-wrap: anywhere;
 }
 
+.otv-order-help {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--od-space-8);
+}
+
+.otv-order-direction {
+  flex-basis: 100%;
+}
+
+.otv-media-retry:has(.otv-order-help) .otv-media-retry-actions {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  align-self: center;
+}
+
 .otv-media-retry-actions {
   display: flex;
   flex-wrap: wrap;

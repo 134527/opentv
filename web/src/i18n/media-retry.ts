@@ -1,5 +1,9 @@
 export const mediaRetryCopy = {
   'zh-CN': {
+    console: '打开账号设置 → 管理套餐与积分',
+    usage: '用原账号进入 OpenDesign 控制台 → 原工作区 → 用量，按生成时间和模型核对扣费。',
+    byok: '自带 API 密钥的订单请向原服务商核对。OpenTV 无法查看其账单。',
+    task: '任务编号', copy: '复制编号', copied: '已复制', manual: '请选中编号手动复制',
     unconfirmed: '结果未确认，请先核对订单。',
     canCheck: '结果未确认，可查询原订单。',
     charged: '已报告扣费。全部重做会重新计费。',
@@ -16,6 +20,10 @@ export const mediaRetryCopy = {
     hint: '请在节点上核对已完成的结果和费用后再生成。',
   },
   'en-US': {
+    console: 'Open account settings → Manage billing',
+    usage: 'Sign in to the OpenDesign console with the original account. Open Usage in the original workspace and match charges by time and model.',
+    byok: 'For your own API key, check with the original provider. OpenTV cannot access its bills.',
+    task: 'Task ID', copy: 'Copy ID', copied: 'Copied', manual: 'Select the ID and copy it manually',
     unconfirmed: 'Result unconfirmed. Check the order first.',
     canCheck: 'Result unconfirmed. You can check the original order.',
     charged: 'A charge was reported. Regenerating all items will be billed again.',
@@ -32,6 +40,10 @@ export const mediaRetryCopy = {
     hint: 'Check completed items and costs on the node before generating again.',
   },
   'ja-JP': {
+    console: 'アカウント設定を開く → Manage billing',
+    usage: '元のアカウントで OpenDesign コンソールを開き、元のワークスペースの「Usage」で生成日時とモデルを照合して請求額を確認してください。',
+    byok: 'ご自身の API キーを使った場合は元のプロバイダーにお問い合わせください。OpenTV では請求を確認できません。',
+    task: 'タスク ID', copy: 'ID をコピー', copied: 'コピーしました', manual: 'ID を選択して手動でコピーしてください',
     unconfirmed: '結果は未確認です。先に注文を確認してください。',
     canCheck: '結果は未確認です。元の注文を確認できます。',
     charged: '課金が報告されました。全件再生成すると再度課金されます。',
@@ -48,6 +60,10 @@ export const mediaRetryCopy = {
     hint: '再生成する前にノードで完了済みの結果と料金を確認してください。',
   },
   'ko-KR': {
+    console: '계정 설정 열기 → Manage billing',
+    usage: '기존 계정으로 OpenDesign 콘솔에 로그인하고 기존 워크스페이스의 Usage에서 생성 시간과 모델로 청구 내역을 확인하세요.',
+    byok: '개인 API 키를 사용했다면 기존 제공업체에 문의하세요. OpenTV에서는 해당 청구 내역을 볼 수 없습니다.',
+    task: '작업 ID', copy: 'ID 복사', copied: '복사됨', manual: 'ID를 선택해 직접 복사하세요',
     unconfirmed: '결과가 확인되지 않았습니다. 먼저 주문을 확인하세요.',
     canCheck: '결과가 확인되지 않았습니다. 기존 주문을 조회할 수 있습니다.',
     charged: '요금이 청구된 것으로 보고되었습니다. 전체를 다시 생성하면 요금이 다시 청구됩니다.',

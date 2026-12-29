@@ -3,7 +3,8 @@ import { Button } from 'open-design-ui/button';
 import type { CanvasDocument, CanvasNode } from '@shared/types';
 import type { MediaChoice, MediaRetry } from '@shared/media-retry';
 import { getMediaRetry } from '@/api/media-retry';
-import { useAppStore } from '@/store/useAppStore';
+import { canManageWorkspaceBilling } from '@/utils/accountBilling';
+import { showPricing, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 
 type Preview = MediaRetry | null | 'error';
@@ -58,14 +59,57 @@ export function useMediaRetry(node: CanvasNode, canvas: CanvasDocument | undefin
     return () => { if (unsubscribe()) previews.delete(key); };
   }, [key, projectId, canvasId, node.id]);
   const retry = key && result?.key === key ? result.retry : null;
-  return { retry, refresh: () => { if (key) previews.get(key)?.refresh(); } };
+  // Single video receipts (including custom providers) use the existing node controls.
+  const receipt = useAppStore(s => key && node.type === 'video' && result?.key === key && result.retry === null
+    ? s.getActiveProject()?.videoOrders?.findLast(order => order.canvasId === canvasId && order.nodeId === node.id &&
+      !order.supersededBy && !('multiOutput' in order) && order.status === 'pending')
+    : undefined);
+  return { retry, receipt, refresh: () => { if (key) previews.get(key)?.refresh(); } };
 }
 
-export function MediaRetryActions({ retry, refresh, run, cost, blocked }: ReturnType<typeof useMediaRetry> & {
+function MediaOrderHelp({ taskId, channel }: { taskId?: string; channel: 'account' | 'byok' | 'unknown' }) {
+  const { mediaRetry: copy } = useI18n();
+  const openModal = useAppStore(s => s.openModal);
+  const showConsole = useAppStore(s => s.standalone && showPricing(s) && !s.sessionExpired &&
+    s.accountStatus?.signedIn && !s.accountStatus.workspaceConfirmationRequired &&
+    (!s.accountStatus.activeWorkspace || canManageWorkspaceBilling(s.accountStatus)));
+  const [feedback, setFeedback] = useState<'copied' | 'manual'>();
+  const copyId = async () => {
+    if (!taskId) return;
+    try {
+      await navigator.clipboard.writeText(taskId);
+      setFeedback('copied');
+    } catch {
+      setFeedback('manual');
+    }
+  };
+  return (
+    <div className="otv-order-help" data-testid="media-order-help">
+      {channel !== 'byok' && <div className="otv-order-direction">{copy.usage}</div>}
+      {channel !== 'byok' && showConsole && (
+        <Button type="button" size="xs" variant="outline" data-testid="media-account-settings" onClick={() => openModal('settings', 'account')}>
+          {copy.console}
+        </Button>
+      )}
+      {channel !== 'account' && <div className="otv-order-direction">{copy.byok}</div>}
+      {taskId && <div>
+        {copy.task} <bdi style={{ userSelect: 'all' }}>{taskId}</bdi>{' '}
+        <Button type="button" data-testid="copy-media-task" size="xs" variant="outline" onClick={copyId}>{copy.copy}</Button>
+        {feedback && <span role="status"> {copy[feedback]}</span>}
+      </div>}
+    </div>
+  );
+}
+
+export function MediaRetryActions({ retry, receipt, refresh, run, cost, blocked }: ReturnType<typeof useMediaRetry> & {
   run: (choice: MediaChoice) => void; cost: (count: number) => string; blocked: boolean;
 }) {
   const { mediaRetry: copy } = useI18n();
-  if (!retry) return null;
+  if (!retry) return receipt ? (
+    <div className="otv-media-retry" role="status">
+      <MediaOrderHelp key={receipt.id} channel={receipt.compatible ? 'byok' : 'account'} taskId={receipt.taskId} />
+    </div>
+  ) : null;
   const { state, remaining, total, version } = retry === 'error'
     ? { state: 'check' as const, remaining: 0, total: 0, version: '' } : retry;
   const saved = total - remaining;
@@ -73,6 +117,10 @@ export function MediaRetryActions({ retry, refresh, run, cost, blocked }: Return
   return (
     <div className="otv-media-retry" data-testid="media-retry" data-state={state} role="status">
       <span>{state === 'partial' ? copy.partial(saved) : copy[state]}</span>
+      {state !== 'partial' && state !== 'changed' && (
+        retry === 'error' ? <MediaOrderHelp channel="unknown" /> :
+          <MediaOrderHelp key={retry.version} channel="account" taskId={retry.taskId} />
+      )}
       <div className="otv-media-retry-actions">
         {state === 'partial' && saved > 0 && (
           <Button type="button" size="xs" variant="primary" disabled={blocked} onClick={action('fill')} data-testid="media-fill">
