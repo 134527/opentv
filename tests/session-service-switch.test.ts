@@ -17,7 +17,7 @@ const sse = () => new Response(
   { headers: { 'Content-Type': 'text/event-stream' } },
 );
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { bModels?: string[] } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-service-switch-'));
   t.after(() => rm(dir, { force: true, recursive: true }));
   manageOpenDesignFixture(t, dir).setEnvironment({ HOME: dir, USERPROFILE: dir });
@@ -38,7 +38,9 @@ async function fixture(t: TestContext) {
     const url = new URL(input instanceof Request ? input.url : input.toString());
     if (init?.method !== 'POST') {
       const id = url.pathname.startsWith('/a/') ? 'model-a' : url.pathname.startsWith('/b/') ? 'model-b' : 'unused';
-      return Response.json({ data: [{ id }] });
+      const data = url.pathname.startsWith('/b/') && options.bModels
+        ? options.bModels.map(modelId => ({ id: modelId })) : [{ id }];
+      return Response.json({ data });
     }
     const body = JSON.parse(String(init.body));
     calls.push({ path: url.pathname, messages: body.messages });
@@ -165,4 +167,89 @@ test('rebind needs a resolvable recipient and never applies to a text-only chat'
     /Select the new model/,
   );
   assert.deepEqual((await runtime.getSession(project.id, session.id))?.textTarget, session.textTarget);
+});
+
+test('edits saved while a switch awaits catalog validation survive the rebind', async t => {
+  const { providers, store, project, canvas, runtime } = await fixture(t);
+  const firstModel = 'byok:customA:model-a';
+  const secondModel = 'byok:customB:model-b';
+  const session = await runtime.createSession(project.id, { modelId: firstModel, canvasId: canvas.id });
+  const targetB = await currentTextTarget(providers, 'customB');
+  assert.ok(targetB);
+  const original = providers.listModels.bind(providers);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.mock.method(providers, 'listModels', async (opts?: Parameters<typeof providers.listModels>[0]) => {
+    if (opts?.providerId === 'customB') {
+      started.resolve();
+      await release.promise;
+    }
+    return original(opts);
+  });
+
+  const pending = runtime.updateSession(project.id, session.id, { modelId: secondModel, confirmServiceSwitch: targetB.id });
+  await started.promise;
+  const draft = 'x'.repeat(50_000);
+  const saved = await runtime.updateSession(project.id, session.id, {
+    title: 'Saved during switch', pinned: true, localDraft: { content: draft },
+  });
+  assert.equal(saved?.title, 'Saved during switch');
+  assert.equal(saved?.pinned, true);
+  release.resolve();
+  const rebound = await pending;
+  assert.equal(rebound?.modelId, secondModel);
+
+  const fresh = new AgentRuntime({ projectStore: store, providers });
+  const reopened = await fresh.getSession(project.id, session.id);
+  assert.equal(reopened?.modelId, secondModel);
+  assert.deepEqual(reopened?.textTarget, targetB);
+  assert.equal(reopened?.title, 'Saved during switch');
+  assert.equal(reopened?.pinned, true);
+  assert.equal(reopened?.localDraft?.content, draft);
+});
+
+test('a conversation deleted while a switch awaits validation is not recreated', async t => {
+  const { providers, store, project, canvas, runtime } = await fixture(t);
+  const session = await runtime.createSession(project.id, {
+    modelId: 'byok:customA:model-a', canvasId: canvas.id,
+  });
+  const targetB = await currentTextTarget(providers, 'customB');
+  assert.ok(targetB);
+  const original = providers.listModels.bind(providers);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.mock.method(providers, 'listModels', async (opts?: Parameters<typeof providers.listModels>[0]) => {
+    if (opts?.providerId === 'customB') {
+      started.resolve();
+      await release.promise;
+    }
+    return original(opts);
+  });
+
+  const pending = runtime.updateSession(project.id, session.id, {
+    modelId: 'byok:customB:model-b', confirmServiceSwitch: targetB.id,
+  });
+  await started.promise;
+  assert.equal(await runtime.deleteSession(project.id, session.id), true);
+  release.resolve();
+  assert.equal(await pending, null);
+  const fresh = new AgentRuntime({ projectStore: store, providers });
+  assert.equal(await fresh.getSession(project.id, session.id), null);
+});
+
+test('a replacement is validated against the model id used for sending', async t => {
+  const secondModel = 'byok:customB:model-b';
+  const { providers, project, canvas, runtime } = await fixture(t, { bModels: [secondModel] });
+  const session = await runtime.createSession(project.id, {
+    modelId: 'byok:customA:model-a', canvasId: canvas.id,
+  });
+  const targetB = await currentTextTarget(providers, 'customB');
+  assert.ok(targetB);
+  await assert.rejects(
+    runtime.updateSession(project.id, session.id, { modelId: secondModel, confirmServiceSwitch: targetB.id }),
+    /Select the new model/,
+  );
+  const kept = await runtime.getSession(project.id, session.id);
+  assert.equal(kept?.modelId, 'byok:customA:model-a');
+  assert.deepEqual(kept?.textTarget, session.textTarget);
 });

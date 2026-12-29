@@ -1,6 +1,6 @@
 import { inLibrary, mkdir, rmdir, rm, writeFile, mkdtemp, readdir, readFile, stat } from '../projects/project-files.ts';
 import { checkSessionProvider, NATIVE_AGENT_ID, SessionProviderMismatchError, textProviderId } from './session-provider.ts';
-import { guardServiceSwitch } from './service-switch.ts';
+import { applySessionEdits, guardServiceSwitch, withSessionEditLock, type ServiceSwitchGuard } from './service-switch.ts';
 import { DirectorFunding, onCloudShortfall, prepareFirstTurn } from './director-funding.ts';
 import { isExcerptTextFile, isCodexLocalImageFile, sliceUtf8Bytes } from './attachment-excerpts.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -1584,55 +1584,46 @@ export class AgentRuntime {
   }
 
   private async applySessionPatch(projectId: string, sessionId: string, patch: UpdateAgentSessionPatch) {
-    const session = await this.getMutableSession(projectId, sessionId);
-    if (!session) return null;
-
     const modelId = typeof patch.modelId === 'string' ? patch.modelId.trim() : '';
     const agentId = typeof patch.agentId === 'string' ? patch.agentId.trim() : '';
-    const nextAgent = agentId ? resolveAgentIdAlias(agentId) : session.agentId;
-    const nextModel = modelId || session.modelId;
-    await guardServiceSwitch(this.providers, session, patch, nextAgent, nextModel, Boolean(modelId || agentId));
-    if (patch.localDraft !== undefined) {
-      const draft = patch.localDraft;
-      session.localDraft = draft && typeof draft.content === 'string'
-        ? { content: draft.content, mentions: draft.mentions, attachments: draft.attachments } : undefined;
+    const selection = Boolean(modelId || agentId);
+    let validated: ServiceSwitchGuard | undefined;
+    if (selection || patch.confirmServiceSwitch !== undefined) {
+      const snapshot = await this.getMutableSession(projectId, sessionId);
+      if (!snapshot) return null;
+      const nextAgent = agentId ? resolveAgentIdAlias(agentId) : snapshot.agentId;
+      const nextModel = modelId || snapshot.modelId;
+      validated = await guardServiceSwitch(this.providers, snapshot, patch, nextAgent, nextModel, selection);
     }
-    if (typeof patch.title === 'string' && patch.title.trim()) {
-      session.title = patch.title.trim().slice(0, 120);
-      session.titleCustomized = true;
-    }
-    if (typeof patch.pinned === 'boolean') {
-      session.pinned = patch.pinned;
-    }
-    if (typeof patch.mode === 'string') {
-      session.mode = patch.mode;
-    }
-    if (typeof patch.permissionMode === 'string') {
-      session.permissionMode = patch.permissionMode;
-    }
-    if (typeof patch.reasoning === 'string') {
-      session.reasoning = patch.reasoning || undefined;
-    }
-    session.modelId = nextModel;
-    if (nextAgent !== session.agentId) {
-      if (nextAgent === NATIVE_AGENT_ID && !session.accountOwner) {
-        session.accountOwner = nativeSessionOwner(await this.providers.getAgentSessionIdentity());
+    // Validation may wait on the provider catalog; merge the confirmed selection
+    // into the latest saved session so concurrent edits and deletions win.
+    return withSessionEditLock(projectId + '\0' + sessionId, async () => {
+      const session = await this.getMutableSession(projectId, sessionId);
+      if (!session) return null;
+      const nextAgent = validated?.nextAgent ?? session.agentId;
+      const nextModel = validated?.nextModel ?? session.modelId;
+      applySessionEdits(session, patch);
+      if (validated?.target) session.textTarget = validated.target;
+      session.modelId = nextModel;
+      if (nextAgent !== session.agentId) {
+        if (nextAgent === NATIVE_AGENT_ID && !session.accountOwner) {
+          session.accountOwner = nativeSessionOwner(await this.providers.getAgentSessionIdentity());
+        }
+        historyWithOrigin(session);
+        if (session.messages.length > 0) {
+          const digest = summarizeConversationDigest(session.messages);
+          session.engineSwitchHistory = digest
+            ? `此前由 ${session.agentId} 执行的对话摘要：\n${digest}`
+            : session.engineSwitchHistory;
+          session.threadId = undefined;
+        }
+        session.agentId = nextAgent;
       }
-      historyWithOrigin(session);
-      if (session.messages.length > 0) {
-        const digest = summarizeConversationDigest(session.messages);
-        session.engineSwitchHistory = digest
-          ? `此前由 ${session.agentId} 执行的对话摘要：\n${digest}`
-          : session.engineSwitchHistory;
-        session.threadId = undefined;
-      }
-      session.agentId = nextAgent;
-    }
-
-    session.updatedAt = new Date().toISOString();
-    await this.saveSession(session);
-    this.emitSessionSnapshot(session, true);
-    return session;
+      session.updatedAt = new Date().toISOString();
+      await this.saveSession(session);
+      this.emitSessionSnapshot(session, true);
+      return session;
+    });
   }
 
   async close() {
@@ -1657,12 +1648,14 @@ export class AgentRuntime {
       this.grants.delete(key);
       this.removed.delete(key);
       const root = await this.resolveProjectDir(projectId);
-      // Delete the shadowed original first so it cannot reappear.
-      for (const dir of [...SESSION_DIRECTORIES].reverse()) {
-        await rm(path.join(root, dir, `${sanitizeId(sessionId)}.json`), { force: true });
-      }
-      const receipt = this.receiptPath(root, sessionId);
-      await this.withSessionFile(receipt, () => rm(receipt, { force: true }));
+      await withSessionEditLock(projectId + '\0' + sessionId, async () => {
+        // Delete the shadowed original first so it cannot reappear.
+        for (const dir of [...SESSION_DIRECTORIES].reverse()) {
+          await rm(path.join(root, dir, `${sanitizeId(sessionId)}.json`), { force: true });
+        }
+        const receipt = this.receiptPath(root, sessionId);
+        await this.withSessionFile(receipt, () => rm(receipt, { force: true }));
+      });
       this.queuedReports.delete(JSON.stringify([projectId, sanitizeId(sessionId)]));
       emitEvent({
         type: 'agent:session',

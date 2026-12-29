@@ -160,6 +160,10 @@ export function TextService(props: Props) {
     pending.current = true;
     setBusy(true);
     try {
+      if (saveDraft.current && !await saveDraft.current) {
+        saveDraft.current = undefined;
+        return;
+      }
       const updated = await update(session.projectId, session.id, { confirmServiceSwitch: resumeTarget.id });
       if (!updated) throw new Error('Rebind failed');
     } catch {
