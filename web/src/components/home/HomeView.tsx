@@ -102,8 +102,7 @@ export function HomeView() {
   const clearPendingSkills = useSkillsStore((s) => s.clearPendingSkills);
   const trackSkillMarketplaceAction = useSkillsStore((s) => s.trackSkillMarketplaceAction);
 
-  const { drafts, scope, storageKey } = useHomeDraftScope();
-  const startup = useAppStore(s => s.accountStatus || s.startupDraftScope ? undefined : s.startupHomePrompt);
+  const { drafts, scope, storageKey, startup } = useHomeDraftScope();
   // Show the submitted draft while setup awaits confirmation without copying it to the signed-in account.
   const setupPrompt = useAppStore(s => s.modal?.kind === 'provider-setup' && s.modal.pendingAction?.kind === 'home-launch'
     ? s.modal.pendingAction.draft.content : undefined);

@@ -8,6 +8,7 @@ import type { Preferences } from '../../store/preferences';
 const pending = new WeakMap<Preferences, Map<string, string>>();
 
 export interface StartupHomePrompt {
+  peerChange?: boolean;
   value?: string;
   save?: (owner: AccountStatus | string) => void;
   resolved?: ReturnType<typeof homePrompt>;
@@ -46,6 +47,7 @@ export function startupHomePrompt(preferences: Preferences, startup: StartupHome
     write(value: string) {
       if (startup.resolved) return startup.resolved.write(value);
       startup.value = value;
+      if (startup.peerChange) return;
       startup.save = owner => {
         // A later account response must not reassign an edit already bound to a local workspace.
         startup.save = undefined;

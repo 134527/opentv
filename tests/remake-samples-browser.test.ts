@@ -350,6 +350,75 @@ test('Home saves only edits made during the current account lookup, including an
   assert.deepEqual(submissions, []);
 });
 
+test('Home preserves the peer workspace draft when typing during a project list retry', { timeout: 30000 }, async context => {
+  const studio = await openStudio(context);
+  if (!studio) return;
+  const { page, url } = studio;
+  const home = '[data-testid="home-composer-input"]';
+  const notice = '[data-testid="project-list-notice"]';
+  const account = { signedIn: true, userId: 'creator', workspaceId: 'B' };
+  const startup = Promise.withResolvers<void>();
+  const refreshing = Promise.withResolvers<void>();
+  const refresh = Promise.withResolvers<void>();
+  let switching = false;
+  let failList = false;
+  const peer = await page.browserContext().newPage();
+  await peer.goto(url + '/api/projects');
+  await page.bringToFront();
+  await page.setRequestInterception(true);
+  page.on('request', async request => {
+    const { pathname, search } = new URL(request.url());
+    const json = (body: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(body) });
+    if (pathname === '/api/projects' && request.method() === 'GET') {
+      if (failList) return request.respond(failedResponse);
+      return json({ projects: [], draftScope: JSON.stringify([account.userId, account.workspaceId]) });
+    }
+    if (pathname === '/api/account/status') {
+      if (switching && !search) {
+        await startup.promise;
+        return json({ account: { ...account, workspaceId: 'A' } });
+      }
+      if (switching) {
+        refreshing.resolve();
+        await refresh.promise;
+      }
+      return json({ account });
+    }
+    return request.continue();
+  });
+  await page.goto(url);
+  await page.waitForSelector(home + '[data-draft-ready="true"]');
+  await page.type(home, 'B-original');
+  switching = true;
+  failList = true;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(notice);
+  await page.waitForSelector(home + '[data-draft-ready="false"]');
+  await page.type(home, 'early');
+  const session = await peer.createCDPSession();
+  await session.send('DOMStorage.enable');
+  await session.send('DOMStorage.setDOMStorageItem', {
+    storageId: { securityOrigin: new URL(url).origin, isLocalStorage: true },
+    key: 'opentv.accountChanged', value: 'updated:1',
+  });
+  await refreshing.promise;
+  await page.type(home, ' tail');
+  failList = false;
+  await page.click(notice + ' button');
+  await page.waitForSelector(notice, { hidden: true });
+  await page.type(home, ' more');
+  const value = () => page.$eval(home, el => (el as HTMLTextAreaElement).value);
+  assert.equal(await value(), ' tail more');
+  refresh.resolve();
+  startup.resolve();
+  await page.waitForSelector(home + '[data-draft-ready="true"]');
+  assert.equal(await value(), 'B-original');
+  switching = false;
+  await page.reload();
+  await page.waitForSelector(home + '[data-draft-ready="true"]');
+  assert.equal(await value(), 'B-original');
+});
+
 for (const scenario of ['accepted', 'edited', 'failed', 'attachment signed out', 'attachment signed in']) {
   test('early CLI project creation with pending Home draft lookup, ' + scenario, { timeout: 30000 }, async context => {
     const studio = await openStudio(context);

@@ -1232,9 +1232,9 @@ function createAppStore(
 
   const { hasUnsavedChanges } = canvasSaves;
   let pendingAccountChange: Promise<unknown> | undefined;
-  // A project-list retry can reveal the peer's workspace before the account refresh finishes.
-  function discardUnassignedHomeEdit() {
-    if (!mountedBuild && store.getState().startupHomePrompt.save) store.setState({ startupHomePrompt: {} });
+  // Until the peer account resolves, even new keystrokes have no verified owner.
+  function beginPeerHomeChange() {
+    if (!mountedBuild && !store.getState().accountStatus) store.setState({ startupHomePrompt: { peerChange: true } });
   }
 
   let changeSequence = 0;
@@ -3619,7 +3619,7 @@ function createAppStore(
   },
 
   refreshAccount: async (refresh, opts) => {
-    if (opts?.fromOtherTab) discardUnassignedHomeEdit();
+    if (opts?.fromOtherTab) beginPeerHomeChange();
     if (pendingAccountChange) await pendingAccountChange.catch(() => null);
     if (signal.aborted) return null;
     const version = ++accountRequest;
@@ -3678,7 +3678,7 @@ function createAppStore(
     if (!get().standalone && (fromOtherTab || !pendingCheckout)) return;
     if (fromOtherTab) {
       ++accountRequest;
-      discardUnassignedHomeEdit();
+      beginPeerHomeChange();
     }
     if (pendingAccountChange) await pendingAccountChange.catch(() => null);
     if (signal.aborted) return;
@@ -3692,7 +3692,7 @@ function createAppStore(
   beginPeerLogin: () => {
     if (mountedBuild || !get().standalone || pendingAccountChange || get().accountStatus?.signedIn) return false;
     ++accountRequest;
-    discardUnassignedHomeEdit();
+    beginPeerHomeChange();
     set({ loginNotice: 'starting', loginIncomplete: false });
     stopLoginPoll?.();
     return true;
