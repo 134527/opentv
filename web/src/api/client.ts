@@ -108,11 +108,7 @@ export interface HealthResponse {
 }
 
 export type McpHostConnectionStatus =
-  | 'connected'
-  | 'outdated'
-  | 'not_installed'
-  | 'external_conflict'
-  | 'handoff_ready';
+  | 'connected' | 'outdated' | 'not_installed' | 'external_conflict' | 'handoff_ready';
 
 export interface McpHostStatusSummary {
   host: string;
@@ -145,6 +141,7 @@ export interface McpClientConfig {
   configText: string;
   stdioConfigText?: string;
   httpConfigText?: string;
+  httpEndpoint?: string;
   pathHint?: string;
   setupCommand?: string;
   stdioSetupCommand?: string;
