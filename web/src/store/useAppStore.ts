@@ -1808,7 +1808,7 @@ function createAppStore(
           const { accountStatus, billing } = accountR.value.data;
           // Only the initial lookup can assign an unscoped edit to a signed-in owner.
           if (!get().accountStatus && (!get().bootstrapped || !accountStatus.signedIn)) get().startupHomePrompt.save?.(accountStatus);
-          set(billingAtStart === billingVersion ? { accountStatus, billing } : { accountStatus });
+          set({ accountStatus, startupHomePrompt: {}, ...(billingAtStart === billingVersion && { billing }) });
         }
         if (mountedBuild || host) return;
         const currentState = get();
@@ -1843,7 +1843,7 @@ function createAppStore(
       ]);
 
       await Promise.allSettled([projectsPromise, accountReady]);
-      set({ bootstrapped: true, startupHomePrompt: get().accountStatus ? {} : get().startupHomePrompt });
+      set({ bootstrapped: true });
     })().finally(() => {
       if (bootstrapPromise === run) {
         bootstrapPromise = null;
@@ -1940,13 +1940,13 @@ function createAppStore(
     const request = ++projectsRequest;
     set({ projectsLoaded: false });
     try {
-      const { projects, issues } = await api.listProjects();
+      const { projects, issues, draftScope } = await api.listProjects(needsDraftScope(get()));
       if (request !== projectsRequest) return;
       const fetchedIds = new Set(projects.map(project => project.id));
       // Keep new local projects across failed reads, but retire previously listed entries.
       const localOnly = get().projects.filter(p => !listedIds.has(p.id) && !fetchedIds.has(p.id));
       listedIds = fetchedIds;
-      set({ projects: [...localOnly, ...projects], projectsLoaded: true, projectListNotice: issues.length ? issues : null });
+      set({ projects: [...localOnly, ...projects], projectsLoaded: true, projectListNotice: issues.length ? issues : null, ...(!mountedBuild && draftScope && { startupDraftScope: draftScope }) });
     } catch {
       if (request === projectsRequest) set({ projectsLoaded: true, projectListNotice: 'failed' });
     }
@@ -4879,6 +4879,7 @@ function createAppStore(
     }
     const before = previous.accountStatus;
     const next = state.accountStatus;
+    if (!mountedBuild && !next && state.startupDraftScope && !previous.startupDraftScope) state.startupHomePrompt.save?.(state.startupDraftScope);
     if (before !== next && (agentDraftScope(before) !== agentDraftScope(next) ||
         before?.accountScope !== next?.accountScope)) {
       accountLifetime.abort();

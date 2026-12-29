@@ -271,11 +271,17 @@ test('Home saves only edits made during the current account lookup, including an
   const second = { ...first, workspaceId: 'two' };
   const other = { ...first, userId: 'B' };
   let account = guest;
+  const projects = Promise.withResolvers<void>();
+  let localScope: string | undefined;
   let gate = Promise.withResolvers<void>();
   const submissions: string[] = [];
   await page.setRequestInterception(true);
   page.on('request', async request => {
     const { pathname, search } = new URL(request.url());
+    if (pathname === '/api/projects' && request.method() === 'GET') {
+      if (localScope) await projects.promise;
+      return request.respond({ contentType: 'application/json', body: JSON.stringify({ projects: [], draftScope: localScope }) });
+    }
     if (pathname === '/api/account/status') {
       const body = JSON.stringify({ account });
       if (!search) await gate.promise;
@@ -327,6 +333,20 @@ test('Home saves only edits made during the current account lookup, including an
   await open(second, 'second');
   await open(other, 'other');
   await open(guest, 'local');
+  // The project list can confirm a workspace after the user has already typed.
+  localScope = JSON.stringify([second.userId, second.workspaceId]);
+  account = other;
+  gate = Promise.withResolvers<void>();
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(home + '[data-draft-ready="false"]');
+  await page.type(home, 'early');
+  projects.resolve();
+  await page.waitForSelector(home + '[data-draft-ready="true"]');
+  assert.equal(await value(), 'early');
+  gate.resolve();
+  await context.waitFor(async () => assert.equal(await value(), 'other'));
+  localScope = undefined;
+  await open(second, 'early');
   assert.deepEqual(submissions, []);
 });
 
@@ -351,6 +371,7 @@ for (const scenario of ['accepted', 'edited', 'failed', 'attachment signed out',
       const { pathname, search } = new URL(request.url());
       const json = (body: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(body) });
       if (!request.url().startsWith(url + '/')) return request.abort();
+      if (pathname === '/api/projects' && request.method() === 'GET') return json({ projects: [] });
       if (pathname === '/api/account/status') {
         if (!search && delayAccount) await startup.promise;
         return json({ account });
@@ -393,13 +414,14 @@ for (const scenario of ['accepted', 'edited', 'failed', 'attachment signed out',
     await page.waitForSelector('[data-testid="home-agent-picker"][data-agent="codex"]');
     await page.waitForSelector(launch + ':enabled');
     await page.click(launch);
+    await page.waitForSelector(launch + ':disabled');
+    assert.deepEqual(submissions, []);
+    startup.resolve();
     await submitted.promise;
     if (attachment) {
       creation.resolve();
       await page.waitForFunction(() => location.pathname.includes('/canvas/'));
       await page.goBack();
-      await page.waitForSelector(home + '[data-draft-ready="false"]');
-      startup.resolve();
       const restored = await ready();
       await page.reload({ waitUntil: 'domcontentloaded' });
       assert.equal(submissions.length, 1);
@@ -407,7 +429,6 @@ for (const scenario of ['accepted', 'edited', 'failed', 'attachment signed out',
       assert.equal(restored, 'unseen draft');
       return;
     }
-    startup.resolve();
     assert.equal(await ready(), 'replacement');
     if (scenario === 'edited') await page.locator(home).fill('newer');
     creation.resolve();

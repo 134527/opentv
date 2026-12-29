@@ -9,7 +9,7 @@ const pending = new WeakMap<Preferences, Map<string, string>>();
 
 export interface StartupHomePrompt {
   value?: string;
-  save?: (account: AccountStatus) => void;
+  save?: (owner: AccountStatus | string) => void;
   resolved?: ReturnType<typeof homePrompt>;
 }
 
@@ -46,8 +46,12 @@ export function startupHomePrompt(preferences: Preferences, startup: StartupHome
     write(value: string) {
       if (startup.resolved) return startup.resolved.write(value);
       startup.value = value;
-      startup.save = account => {
-        startup.resolved = homePrompt(preferences, agentDraftScope(account), homeDraftKey(account));
+      startup.save = owner => {
+        // A later account response must not reassign an edit already bound to a local workspace.
+        startup.save = undefined;
+        startup.resolved = typeof owner === 'string'
+          ? homePrompt(preferences, owner, owner === 'local' ? 'homeDraft' : 'homeDraft.' + owner)
+          : homePrompt(preferences, agentDraftScope(owner), homeDraftKey(owner));
         startup.resolved.write(value);
       };
     },
