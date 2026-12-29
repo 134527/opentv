@@ -234,11 +234,34 @@ const recoveryRoutes = {
   'runway-video-upscale': true, 'openrouter-video-upscale': true, 'imagineart-video': true,
 } satisfies Record<NonNullable<VideoOrder['compatible']>['protocol'], boolean>;
 
-export function replacementConfirmation(copy: typeof videoOrders['en-US'], order: VideoOrder) {
+// Project records, job updates and pending errors are not owner checks.
+// Keep the real task ID for recovery and use this label only for rendering.
+export function videoTaskLabel(taskId: string, batches?: boolean, order?: Pick<VideoOrder, 'compatible'>) {
+  return batches && taskId && !order?.compatible ? '…' : taskId;
+}
+
+export function videoJobPresentation(job: WorkflowJob, message: string | undefined, batches?: boolean, orders?: VideoOrder[]) {
+  const task = job.videoTask;
+  const receipt = batches && task ? orders?.find(o =>
+    (o.jobId ?? o.id) === job.id && o.taskId === task.taskId) : undefined;
+  const label = task && videoTaskLabel(task.taskId, batches, receipt);
+  const jobMessage = task?.taskId && label && label !== task.taskId
+    ? message?.replaceAll(task.taskId, label) : message;
+  return { label, jobMessage };
+}
+
+export function pendingTaskLabel(detail: { taskId?: string; orderId?: string }, batches?: boolean, orders?: VideoOrder[]) {
+  const taskId = detail.taskId ?? '';
+  if (!batches || !taskId) return taskId;
+  const matches = orders?.filter(o => o.taskId === taskId && (!detail.orderId || o.id === detail.orderId));
+  return videoTaskLabel(taskId, batches, matches?.length === 1 ? matches[0] : undefined);
+}
+
+export function replacementConfirmation(copy: typeof videoOrders['en-US'], order: VideoOrder, batches?: boolean) {
   const channel = order.compatible;
   const recoverable = order.taskId?.trim() && (!channel ||
     (channel.providerId?.trim() && order.take?.modelId?.trim() && recoveryRoutes[channel.protocol] === true));
-  const message = order.taskId ? copy.confirmNewOnceWarning(order.taskId) + (recoverable ? copy.recoverOriginal : '')
+  const message = order.taskId ? copy.confirmNewOnceWarning(videoTaskLabel(order.taskId, batches, order)) + (recoverable ? copy.recoverOriginal : '')
     : copy.switchedPending('');
   return [message, { title: copy.reorderTitle, confirmLabel: copy.confirmNewOnce, cancelLabel: copy.reorderCancel }] as const;
 }

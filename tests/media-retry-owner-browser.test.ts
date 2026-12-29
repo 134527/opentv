@@ -78,6 +78,16 @@ for (const count of [1, 2]) {
           }), order.taskId, shortcut, copy);
           assert.deepEqual(controls, { task: false, shortcut: false, copy: false }, text);
           assert.ok(text.includes(mediaRetryCopy[locale].usage), text);
+          if (scenario === 'workspace') {
+            await page.locator('.otv-subbar-jobs-pill').click();
+            await page.waitForSelector('[data-testid="recover-video-order"]', { timeout: 5000 });
+            const jobs = await page.$eval('[data-testid="recover-video-order"]', el => el.closest('.otv-popover')!.textContent!);
+            assert.ok(!jobs.includes(order.taskId), 'Task queue must not expose the original platform ID');
+            if (screenshots && count === 1) {
+              const popover = await page.waitForSelector('.otv-popover:has([data-testid="recover-video-order"])');
+              await popover!.screenshot({ path: join(screenshots, locale + '-queue.png') });
+            }
+          }
           if (count === 2) {
             assert.ok(await page.$('[data-testid="media-retry"][data-state="check"]'));
           }

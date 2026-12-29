@@ -204,7 +204,7 @@ export async function runNode(
   if (supersede) {
     // Ask only once the new request passed every check. The order may settle meanwhile.
     const { replacementConfirmation, videoOrders } = await import('../i18n/video-orders');
-    if (!await get().requestConfirmation(...replacementConfirmation(videoOrders[locale], lastOrder!))) return;
+    if (!await get().requestConfirmation(...replacementConfirmation(videoOrders[locale], lastOrder!, get().health?.mediaBatches))) return;
     await get().refreshProjects();
     const latest = get().getActiveProject()?.videoOrders?.findLast(o => o.canvasId === activeCanvasId && o.nodeId === nodeId);
     if (latest?.id !== lastOrder!.id || latest.status !== 'pending' || latest.supersededBy) {
@@ -216,7 +216,7 @@ export async function runNode(
     // With changed settings the server first checks an open order and places
     // none while it is unconfirmed. A failed order is final and needs no reorder
     // confirmation.
-    if (!await confirmNewOrder(lastOrder.taskId, lastOrder.status === 'saved')) return;
+    if (!await confirmNewOrder(lastOrder)) return;
     confirmations[1] = lastOrder.id;
   }
   if (!stillOnCanvas(currentCanvas)) return;

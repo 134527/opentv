@@ -23,7 +23,7 @@ import {
   findCurrentModelForNode,
   resolveNodeModeSwitchPatch,
 } from '@/components/canvas/nodeModeSelection';
-import { pendingOrderNotice, videoOrders } from '@/i18n/video-orders';
+import { pendingOrderNotice, videoOrders, videoTaskLabel } from '@/i18n/video-orders';
 import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { formatMediaTime } from '@/utils/mediaPlayback';
 import {
@@ -308,7 +308,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div role="status" className="nodrag" data-testid="video-order-switched"
           style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
           <div>{(editOrder ? copy.switchedEdit : copy.switchedPending)(
-            mediaBatches && !switchedOrder.compatible && switchedOrder.taskId ? '…' : switchedOrder.taskId,
+            videoTaskLabel(switchedOrder.taskId, mediaBatches, switchedOrder),
           )}</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-8)', marginTop: 'var(--od-space-8)' }}>
             <Button type="button" size="sm" variant="secondary" disabled={checking}

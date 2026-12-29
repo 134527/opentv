@@ -5,7 +5,7 @@ import { BRAND } from '@shared/brand';
 import { mediaLimitMessage } from '@shared/media-limit';
 import { isOpenDesignVideoDownloadError } from '@shared/video-download-error';
 import type { WorkflowJob } from '@shared/types';
-import { formatQueuedReason, pendingOrderNotice, queueCopy, videoOrders } from '../../i18n/video-orders';
+import { formatQueuedReason, pendingOrderNotice, queueCopy, videoJobPresentation, videoOrders, videoTaskLabel } from '../../i18n/video-orders';
 import { classifyNodeError } from '../../utils/monetization';
 import { displayNodeLabel } from '../../utils/nodeVisuals';
 import { PortalContainer } from '../../productRoot';
@@ -71,6 +71,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
   const location = useLocation();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
+  const batches = useAppStore(s => s.health?.mediaBatches);
   const projects = useAppStore((s) => s.projects);
   const project = useAppStore((s) => s.getActiveProject());
   const activeProjectId = project?.id;
@@ -700,12 +701,10 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
               </>
             )}
 
-            <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>
-              {copy.renderJobs}
-            </PopoverTitle>
+            <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>{copy.renderJobs}</PopoverTitle>
             {recoverable.map(order => (
               <div key={order.id} style={{ overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
-                <div>{order.workspaceId || videoCopy.original} · {order.taskId}</div>
+                <div>{order.workspaceId || videoCopy.original} · {videoTaskLabel(order.taskId, batches, order)}</div>
                 <div>
                   {order.status === 'pending' ? pendingOrderNotice(videoCopy, order.waitTimedOut) : videoCopy.ready}
                   {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}{order.supersededBy && ` · ${videoCopy.superseded}`}
@@ -797,7 +796,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             ) : (
               visibleJobs.map((j) => {
                 const jobTitle = getJobTitle(j);
-                const jobMessage = formatJobMessage(j);
+                const { label, jobMessage } = videoJobPresentation(j, formatJobMessage(j), batches, project.videoOrders);
                 const isQueuedRow = j.status === 'queued';
                 return (
                   <div
@@ -855,7 +854,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
                     )}
                     {j.videoTask && (
                       <span style={{ fontSize: 'var(--od-text-xs)', overflowWrap: 'anywhere' }}>
-                        {j.videoTask.workspaceId || videoCopy.original} · {j.videoTask.taskId}
+                        {j.videoTask.workspaceId || videoCopy.original} · {label}
                         {j.videoTask.actualCostUsd !== undefined && ` · $${j.videoTask.actualCostUsd}`}
                         {!isQueuedRow && j.videoTask.status === 'pending' && !j.finishedAt && ` · ${videoCopy.cancelRisk}`}
                       </span>

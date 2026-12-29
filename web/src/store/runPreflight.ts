@@ -6,7 +6,7 @@ import { hasPlannedMaskInput, maskDestination } from '@shared/image-mask';
 import { collectConsumedNodeMediaRefs, normalizeImageMode, normalizeVideoMode, type NodeValidationReasonCode } from '@shared/node-validation';
 import type { StoreApi } from 'zustand';
 import type { RunConfirmation } from '@shared/run-review';
-import type { CanvasDocument, CanvasNode } from '@shared/types';
+import type { CanvasDocument, CanvasNode, VideoOrder } from '@shared/types';
 import { isLocalCodingAgentModel } from '@shared/local-agent-models';
 import {
   confirmVideoSettings,
@@ -18,7 +18,7 @@ import type { selectTextModels as SelectTextModelsFn } from '../platform/models'
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type { AppState } from './useAppStore';
 import { ApiError, type api } from '../api/client';
-import { pendingOrderNotice, videoOrders } from '../i18n/video-orders';
+import { pendingOrderNotice, pendingTaskLabel, videoOrders, videoTaskLabel } from '../i18n/video-orders';
 
 // Load the checks together on the first run, before validating the active canvas.
 export { applyNodeOverrides, validateCanvasNodeInputs, workflowInputIssues } from '@shared/node-validation';
@@ -146,7 +146,7 @@ export function videoOrderChecks(
   function handlePendingVideo(err: unknown, projectId: string, canvasId: string) {
     if (!(err instanceof ApiError)) return false;
     const detail = err.body as {
-      code?: string; taskId?: string; timedOut?: boolean | 'needs_reconciliation'; inputsChanged?: boolean;
+      code?: string; taskId?: string; orderId?: string; timedOut?: boolean | 'needs_reconciliation'; inputsChanged?: boolean;
     } | undefined;
     if (detail?.code !== 'video_pending') return false;
     const state = store.getState();
@@ -154,8 +154,9 @@ export function videoOrderChecks(
     refreshRemoteCanvas(projectId, canvasId);
     void state.refreshProjects();
     // The video node offers to check the original order or confirm one new order.
-    state.pushToast(detail.inputsChanged ? copy.switchedPending(detail.taskId ?? '')
-      : `${pendingOrderNotice(copy, detail.timedOut)} ${detail.taskId}`, 'warning');
+    const task = pendingTaskLabel(detail, state.health?.mediaBatches, state.getActiveProject()?.videoOrders);
+    state.pushToast(detail.inputsChanged ? copy.switchedPending(task)
+      : `${pendingOrderNotice(copy, detail.timedOut)} ${task}`, 'warning');
     return true;
   }
 
@@ -172,8 +173,10 @@ export function videoOrderChecks(
     return !warning || store.getState().requestConfirmation(warning);
   }
 
-  function confirmNewOrder(taskId: string, saved: boolean) {
-    return store.getState().requestConfirmation(videoOrders[store.getState().locale].confirmNew(taskId, saved));
+  function confirmNewOrder(order: VideoOrder) {
+    const state = store.getState();
+    const label = videoTaskLabel(order.taskId, state.health?.mediaBatches, order);
+    return state.requestConfirmation(videoOrders[state.locale].confirmNew(label, order.status === 'saved'));
   }
 
   return { handlePendingVideo, regenerationWarning, confirmVideoRegeneration, confirmNewOrder };

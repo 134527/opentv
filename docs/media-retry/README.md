@@ -55,6 +55,12 @@ Counts, task IDs and estimates are dynamic. Examples use one completed item, two
 | Video · query | 继续查询并取回 | Check and recover | Check and recover | Check and recover |
 | Video · ready | 生成成功，视频未保存 | Generated. Video not saved. | Generated. Video not saved. | Generated. Video not saved. |
 | Video · recover | 取回原视频 | Recover original video | Recover original video | Recover original video |
+| Video · masked pending order | 原订单（…）还没有结果，之后仍可能完成并扣费。现在重新下单，可能会扣两次费用。原订单的结果以后仍能取回，会另存为一个版本。 | The original order (…) is still pending. You may be charged if it completes. If you place a new order now, you may be charged twice. You can retrieve the result of the original order later. It will be saved as a separate version. | 元の注文（…）はまだ結果が出ていませんが、後から完了して課金される可能性があります。今再注文すると二重に課金される可能性があります。元の注文の結果は後から取得でき、別のバージョンとして保存されます。 | 기존 주문(…)의 결과가 아직 나오지 않았지만 나중에 완료되어 요금이 청구될 수 있습니다. 지금 다시 주문하면 요금이 두 번 청구될 수 있습니다. 기존 주문의 결과는 나중에 가져올 수 있으며 별도 버전으로 저장됩니다. |
+| Video · recovered | 云端任务（…）的视频已取回。重新下单可能重复扣费。确认提交新订单吗？ | Cloud task … was recovered. A new order may incur another charge. Place a new order? | Cloud task … was recovered. A new order may incur another charge. Place a new order? | Cloud task … was recovered. A new order may incur another charge. Place a new order? |
+| Video · unsuccessful | 云端任务（…）已确认未成功。重新下单可能重复扣费。确认提交新订单吗？ | Cloud task … did not succeed. A new order may incur another charge. Place a new order? | Cloud task … did not succeed. A new order may incur another charge. Place a new order? | Cloud task … did not succeed. A new order may incur another charge. Place a new order? |
+| Video · timeout notification | 等待超时，云端任务可能仍在处理中，仍可能扣费。 … | Local wait timed out. The cloud task may still be processing and charges may apply. … | Local wait timed out. The cloud task may still be processing and charges may apply. … | Local wait timed out. The cloud task may still be processing and charges may apply. … |
+| Video · unconfirmed notification | 提交结果待确认，请勿重复下单。可稍后继续查询并取回。 … | Submission result pending confirmation. Do not place another order. Check and recover later. … | Submission result pending confirmation. Do not place another order. Check and recover later. … | Submission result pending confirmation. Do not place another order. Check and recover later. … |
+| Video · pending notification | 平台已接单，仍可能扣费 … | Accepted. Charges may still apply. … | Accepted. Charges may still apply. … | Accepted. Charges may still apply. … |
 
 ## Browser captures
 
@@ -79,6 +85,7 @@ The examples below use a simulated 401 while polling a submitted video. Switchin
 
 | Scenario | 简体中文 | English |
 | --- | --- | --- |
+| Task queue · other workspace | ![Chinese task queue](zh-CN-queue.png) | ![English task queue](en-US-queue.png) |
 | Other workspace · single video | ![zh-CN workspace-1](zh-CN-workspace-1.png) | ![en-US workspace-1](en-US-workspace-1.png) |
 | Other workspace · batch | ![zh-CN workspace-2](zh-CN-workspace-2.png) | ![en-US workspace-2](en-US-workspace-2.png) |
 | Preview unavailable · single video | ![zh-CN offline-1](zh-CN-offline-1.png) | ![en-US offline-1](en-US-offline-1.png) |
@@ -93,7 +100,7 @@ The original account and workspace show the following menu labels.
 
 ## Narrow windows
 
-With the feature enabled, a platform task ID is shown in the verified dock. The timeout notice omits the raw ID and the changed-settings notice masks it. A host without a comparable account scope keeps the original recovery controls but cannot display the platform ID or billing shortcut.
+With the feature enabled, a platform task ID is shown in the verified dock. The timeout notice omits the raw ID. The task queue, notifications, changed-settings notices, remake and reorder confirmations use an ellipsis for platform IDs. Confirmed custom provider receipts retain their task IDs. A host without a comparable account scope keeps the original recovery controls but cannot display the platform ID or billing shortcut.
 
 The highlighted custom task ID below contains consecutive spaces. The selection preserves the full ID. The receipt scrolls independently so the warning and footer remain visible at 1024 × 720.
 

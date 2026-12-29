@@ -4,7 +4,7 @@ import { applyNodeOverrides } from '@shared/node-validation';
 import type { CanvasDocument, CanvasNode, ProjectMetadata, VideoOrder } from '@shared/types';
 import { outstandingVideoOrder, videoOrderInputsChanged } from '@shared/video-order-inputs';
 import { api, ApiError } from '../../api/client';
-import { replacementConfirmation, videoOrders } from '../../i18n/video-orders';
+import { pendingTaskLabel, replacementConfirmation, videoOrders, videoTaskLabel } from '../../i18n/video-orders';
 import { useAppStore } from '../../store/useAppStore';
 
 export interface ShotRecovery {
@@ -51,9 +51,10 @@ export function switchedShotOrder(original: ShotRecovery | undefined, video: Can
 
 /** A run with changed settings only checked the original order, which is still unconfirmed. */
 export function switchedOrderError(err: unknown) {
-  const body = err instanceof ApiError ? err.body as { code?: string; inputsChanged?: boolean; taskId?: string } | null : null;
+  const body = err instanceof ApiError ? err.body as { code?: string; inputsChanged?: boolean; taskId?: string; orderId?: string } | null : null;
   if (body?.code !== 'video_pending' || !body.inputsChanged) return undefined;
-  return videoOrders[useAppStore.getState().locale].switchedPending(body.taskId ?? '');
+  const state = useAppStore.getState();
+  return videoOrders[state.locale].switchedPending(pendingTaskLabel(body, state.health?.mediaBatches, state.getActiveProject()?.videoOrders));
 }
 
 interface ShotOrderChoiceProps {
@@ -67,13 +68,14 @@ interface ShotOrderChoiceProps {
 /** Check the original order, or confirm one new order with the current settings. */
 export function ShotOrderChoice({ number, order, busy, onCheck, onConfirmNew }: ShotOrderChoiceProps) {
   const copy = videoOrders[useAppStore(s => s.locale)];
+  const batches = useAppStore(s => s.health?.mediaBatches);
   const confirm = async () => {
-    if (await useAppStore.getState().requestConfirmation(...replacementConfirmation(copy, order))) onConfirmNew();
+    if (await useAppStore.getState().requestConfirmation(...replacementConfirmation(copy, order, batches))) onConfirmNew();
   };
   return (
     <div data-testid={'adapt-switched-order-' + number}
       style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--od-space-4)', overflowWrap: 'anywhere' }}>
-      <span style={{ flexBasis: '100%', fontSize: 'var(--od-text-sm)' }}>{copy.switchedPending(order.taskId)}</span>
+      <span style={{ flexBasis: '100%', fontSize: 'var(--od-text-sm)' }}>{copy.switchedPending(videoTaskLabel(order.taskId, batches, order))}</span>
       <Button type="button" variant="secondary" size="sm" disabled={busy} data-testid={'adapt-check-original-' + number}
         onClick={onCheck}>
         {copy.checkOriginal}
