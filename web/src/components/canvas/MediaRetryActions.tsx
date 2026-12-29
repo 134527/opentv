@@ -60,7 +60,7 @@ export function useMediaRetry(node: CanvasNode, canvas: CanvasDocument | undefin
   }, [key, projectId, canvasId, node.id]);
   const retry = key && result?.key === key ? result.retry : null;
   // Single video receipts (including custom providers) use the existing node controls.
-  const receipt = useAppStore(s => key && node.type === 'video' && result?.key === key && result.retry === null
+  const receipt = useAppStore(s => key && node.type === 'video' && result?.key === key && (result.retry === null || result.retry === 'error')
     ? s.getActiveProject()?.videoOrders?.findLast(order => order.canvasId === canvasId && order.nodeId === node.id &&
       !order.supersededBy && !('multiOutput' in order) && order.status === 'pending')
     : undefined);
@@ -105,20 +105,19 @@ export function MediaRetryActions({ retry, receipt, refresh, run, cost, blocked 
   run: (choice: MediaChoice) => void; cost: (count: number) => string; blocked: boolean;
 }) {
   const { mediaRetry: copy } = useI18n();
-  if (!retry) return receipt ? (
-    <div className="otv-media-retry" role="status">
-      <MediaOrderHelp key={receipt.id} channel={receipt.compatible ? 'byok' : 'account'} taskId={receipt.taskId} />
-    </div>
-  ) : null;
+  const receiptHelp = receipt && (
+    <MediaOrderHelp key={receipt.id} channel={receipt.compatible ? 'byok' : 'account'} taskId={receipt.taskId} />
+  );
+  if (!retry) return receiptHelp ? <div className="otv-media-retry" role="status">{receiptHelp}</div> : null;
   const { state, remaining, total, version } = retry === 'error'
     ? { state: 'check' as const, remaining: 0, total: 0, version: '' } : retry;
   const saved = total - remaining;
   const action = (type: MediaChoice['action']) => () => run({ action: type, version });
   return (
     <div className="otv-media-retry" data-testid="media-retry" data-state={state} role="status">
-      <span>{state === 'partial' ? copy.partial(saved) : copy[state]}</span>
+      {!receiptHelp && <span>{state === 'partial' ? copy.partial(saved) : copy[state]}</span>}
       {state !== 'partial' && state !== 'changed' && (
-        retry === 'error' ? <MediaOrderHelp channel="unknown" /> :
+        retry === 'error' ? receiptHelp ?? <MediaOrderHelp channel="unknown" /> :
           <MediaOrderHelp key={retry.version} channel="account" taskId={retry.taskId} />
       )}
       <div className="otv-media-retry-actions">

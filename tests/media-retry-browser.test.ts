@@ -168,12 +168,25 @@ test('a pending custom video receipt points back to its provider after a model s
       await studio.providers.updateUserSettings({ locale });
       const page = await browser.newPage();
       await page.setViewport({ width: 1100, height: 840 });
+      let offline = true;
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        if (offline && request.url().endsWith('/media-retry')) void request.respond({ status: 503 });
+        else void request.continue();
+      });
       await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
       const selector = '.react-flow__node[data-id="film"]';
       await page.waitForSelector(selector);
       await page.$eval(selector, element => (element as HTMLElement).click());
       const help = '[data-testid="media-order-help"]';
       await page.waitForSelector(help, { timeout: 5000 });
+      const offlineMessage = await page.$eval(help, el => el.textContent!);
+      assert.ok(offlineMessage.includes('custom-123') && !offlineMessage.includes('OpenDesign'), offlineMessage);
+      assert.ok(await page.$('[data-testid="copy-media-task"]'));
+      offline = false;
+      await page.click('.otv-media-retry-actions button');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="media-retry"]') &&
+        document.querySelector('[data-testid="media-order-help"]'));
       const message = await page.$eval(help, el => el.textContent!);
       assert.ok(message.includes(mediaRetryCopy[locale].byok));
       assert.ok(!message.includes('OpenDesign') && message.includes('custom-123'));
