@@ -21,8 +21,9 @@ function isQwenSpeech(model: ModelDescriptor, baseUrl: string): boolean {
   return isQwenNativeEndpoint(baseUrl) && /^qwen-audio-[\d.]+-tts-(?:flash|plus)$/i.test(model.id);
 }
 
-async function readSpeechJson(response: Response, limit: number): Promise<Record<string, any> | undefined> {
+async function readSpeechJson(response: Response, limit: number, signal: AbortSignal): Promise<Record<string, any> | undefined> {
   const raw = await readBoundedResponse(response, limit).catch(() => {
+    signal.throwIfAborted();
     // fail-open: the caller reports a sanitized failure instead of upstream details.
     return undefined;
   });
@@ -117,6 +118,9 @@ async function sendArkPlanSpeech(opts: {
     }
     pending += decoder.decode();
     handleLine(pending);
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
   } finally {
     reader.releaseLock();
   }
@@ -148,7 +152,7 @@ async function sendQwenSpeech(opts: {
     await res.body?.cancel().catch(() => undefined);
     throw failure;
   }
-  const payload = await readSpeechJson(res, MAX_SPEECH_METADATA_BYTES);
+  const payload = await readSpeechJson(res, MAX_SPEECH_METADATA_BYTES, opts.signal);
   const url = typeof payload?.output?.audio?.url === 'string' ? payload.output.audio.url : '';
   const audioUrl = URL.parse(url);
   if (!audioUrl || !['http:', 'https:'].includes(audioUrl.protocol)) throw failure;
@@ -163,6 +167,7 @@ async function sendQwenSpeech(opts: {
     throw failure;
   }
   const buffer = await readBoundedResponse(audioRes, MAX_SPEECH_BYTES).catch(() => {
+    opts.signal.throwIfAborted();
     throw new Error('Qwen TTS audio download failed.');
   });
   return validateSpeechAudio(buffer, opts.format, opts.signal, type);

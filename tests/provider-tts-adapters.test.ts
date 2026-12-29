@@ -203,3 +203,49 @@ test('Qwen TTS failures and oversized metadata hide upstream details', async t =
   }), /Qwen TTS failed \(HTTP 200\)\./);
   assert.equal(metadataCalls.length, 1);
 });
+
+test('Ark Plan TTS cancels the response stream on early rejection', async t => {
+  let cancelled = false;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"code":3000}\n'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return new Response(body, { status: 200 });
+  });
+  const model = speechModel('doubao-seed-tts-2.0', 'ark', 'zh_female_vv_uranus_bigtts');
+  await assert.rejects(generateCompatibleSpeech({
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3', apiKey: 'ark-test-key', model, input: '你好',
+  }), /Ark TTS failed\./);
+  assert.equal(cancelled, true);
+});
+
+test('Qwen TTS propagates aborts while reading metadata and audio', async t => {
+  const model = speechModel('qwen-audio-3.1-tts-flash', 'qwen-ai', 'longanhuan_v3.1');
+  for (const stage of ['metadata', 'audio']) {
+    const controller = new AbortController();
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      if (stage === 'audio' && !url.startsWith('https://audio.example/')) {
+        return Response.json({ output: { audio: { url: 'https://audio.example/result.mp3' } } });
+      }
+      const body = new ReadableStream<Uint8Array>({
+        start(stream) {
+          setTimeout(() => controller.abort(new DOMException('stopped', 'AbortError')), 5);
+          init?.signal?.addEventListener('abort', () => stream.error(init.signal?.reason));
+        },
+      });
+      return new Response(body, {
+        status: 200, headers: { 'content-type': stage === 'audio' ? 'audio/mpeg' : 'application/json' },
+      });
+    });
+    await assert.rejects(generateCompatibleSpeech({
+      baseUrl: 'https://cn-beijing.maas.qianwenaiapi.com/api/v1',
+      apiKey: 'qwen-test-key', model, input: '你好', signal: controller.signal,
+    }), (error: unknown) => error instanceof Error && error.name === 'AbortError');
+    t.mock.restoreAll();
+  }
+});
