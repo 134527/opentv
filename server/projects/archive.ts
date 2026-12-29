@@ -1,7 +1,7 @@
 import { cloneConnections } from './clone-connections.ts';
 import { visitCanvasMedia } from './canvas-assets.ts';
 import { copyFile, link, mkdir, rm, readdir, readFile, realpath, stat, inLibrary } from './project-files.ts';
-import { collectCanvasReferencedPaths, collectSafePaths, compression, compressedStream, lightweightAssets, resolvePaddedAsset } from './archive-output.ts';
+import { captureFirstEditImages, collectCanvasReferencedPaths, collectSafePaths, compression, compressedStream, lightweightAssets, resolvePaddedAsset, rewriteCanvasEditSources, type EditSourceRef } from './archive-output.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
 import { BRAND } from '../../shared/brand.ts';
 import type { ZipFile } from 'yauzl';
@@ -345,7 +345,11 @@ async function projectArchive(
   const listedCanvasFiles = new Set(project.canvases?.map((ref) => ref.file));
   const canvasRelFiles = await listCanvasRelFiles(project.rootDir, listedCanvasFiles);
   const processedCanvasFiles = new Set<string>();
-  const processedCanvases: Array<{ rel: string; canvas: CanvasDocument }> = [];
+  const processedCanvases: Array<{
+    rel: string;
+    canvas: CanvasDocument;
+    originalFirstImages: Array<EditSourceRef | undefined>;
+  }> = [];
   const assets = lightweightAssets(store, projectId);
   if (mode === 'lightweight') {
     assets.add(project, 'coverAssetPath');
@@ -357,6 +361,7 @@ async function projectArchive(
     const abs = path.join(project.rootDir, rel);
     if (!existsSync(abs)) continue;
     const normalized = storedCanvas(await readProjectFile('canvas', abs));
+    const originalFirstImages = captureFirstEditImages(normalized);
     const updatedNodes = [];
     for (const node of normalized.nodes) {
       const data = { ...node.data };
@@ -400,7 +405,7 @@ async function projectArchive(
     }
     const processedCanvas: CanvasDocument = { ...normalized, nodes: updatedNodes };
     if (mode === 'lightweight') collectCanvasReferencedPaths(processedCanvas, assets.add);
-    processedCanvases.push({ rel, canvas: processedCanvas });
+    processedCanvases.push({ rel, canvas: processedCanvas, originalFirstImages });
     processedCanvasFiles.add(rel);
   }
   const interactiveRecords = await collectInteractiveArchiveRecords(project.rootDir, mode === 'lightweight' ? assets.add : undefined, signal);
@@ -465,13 +470,8 @@ async function projectArchive(
   }
 
   const missingAssets: MissingArchiveAsset[] = [];
-  for (const { rel, canvas } of processedCanvases) {
-    for (const { data } of canvas.nodes) {
-      const mask = data.imageMask;
-      if (!mask) continue;
-      const local = inlinedAssets.get(`${mask.sourceProjectId}:${mask.source}`);
-      data.imageMask = { ...mask, source: local?.targetRelPath ?? mask.source, sourceProjectId: undefined, route: '' };
-    }
+  for (const { rel, canvas, originalFirstImages } of processedCanvases) {
+    rewriteCanvasEditSources(canvas, originalFirstImages);
     checkCanvasAssets(canvas, name => !!rootFolder.file(name), missingAssets);
     rootFolder.file(rel, serialize(canvas));
   }
