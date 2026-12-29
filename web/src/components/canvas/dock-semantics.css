@@ -697,7 +697,28 @@
   overflow-wrap: anywhere;
 }
 
+/* A short canvas can cap the dock below its preferred height. Scroll the
+   composer and receipt independently, keeping the warning and footer in view. */
+.otv-visual-dock:has(.otv-order-help) {
+  grid-template-rows: 28px minmax(44px, 1fr) minmax(0, auto) 36px;
+}
+
+.otv-media-retry:has(.otv-order-help) {
+  min-height: 0;
+}
+
+.otv-order-help bdi {
+  display: inline-block;
+  max-width: min(30ch, 100%);
+  white-space: pre;
+  overflow-x: auto;
+  vertical-align: middle;
+  user-select: all;
+}
+
 .otv-order-help {
+  overflow-y: auto;
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

@@ -64,7 +64,10 @@ export function useMediaRetry(node: CanvasNode, canvas: CanvasDocument | undefin
   const proof = preview && preview !== 'error' ? preview.verified : undefined;
   const verified = proof && scope && scope === proof.accountScope && account?.workspaceId === proof.workspaceId &&
     (!account?.activeWorkspace || account.activeWorkspace.workspaceId === proof.workspaceId) ? proof : undefined;
-  const retry = preview === 'error' || (proof && !verified) ? 'error' as const : preview?.retry ?? null;
+  // Mounted accounts may have no comparable scope. Keep existing recovery
+  // choices, but never use a missing scope to authorize billing details.
+  const stale = proof && (scope ? !verified : account?.workspaceId !== proof.workspaceId);
+  const retry = preview === 'error' || stale ? 'error' as const : preview?.retry ?? null;
   // Project receipts identify the channel. Only custom providers can supply a local task ID.
   const receipt = useAppStore(s => preview && node.type === 'video' && (!retry || retry === 'error')
     ? s.getActiveProject()?.videoOrders?.findLast(order => order.canvasId === canvasId && order.nodeId === node.id &&
@@ -99,7 +102,7 @@ function MediaOrderHelp({ taskId, channel, authorized }: { taskId?: string; chan
       )}
       {channel === 'byok' && <div className="otv-order-direction">{copy.byok}</div>}
       {taskId && <div>
-        {copy.task} <bdi style={{ userSelect: 'all' }}>{taskId}</bdi>{' '}
+        {copy.task} <bdi>{taskId}</bdi>{' '}
         <Button type="button" data-testid="copy-media-task" size="xs" variant="outline" onClick={copyId}>{copy.copy}</Button>
         {feedback && <span role="status"> {copy[feedback]}</span>}
       </div>}

@@ -111,3 +111,100 @@ for (const count of [1, 2]) {
     } finally { await browser.close(); }
   });
 }
+
+test('long receipts preserve manual selection and keep the warning and footer visible', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+  const { studio, createVideoNode } = await createQuotaFixture(t, { mediaBatches: true });
+  const { store } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Sunrise' });
+  const node = createVideoNode('film', 'Sunrise', 'Sunrise at sea');
+  await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+  const taskId = 'a  b'.padEnd(1024, 'x');
+  await store.addProjectCost(project.id, 0, {
+    id: 'order', taskId, canvasId: canvas.id, nodeId: node.id, status: 'pending',
+    compatible: { providerId: 'custom', protocol: 'openai-videos' }, accountHash: 'fixture',
+    take: { id: 'take', createdAt: '', modelId: 'custom-model', prompt: 'Sunrise' },
+  });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1024, height: 720 });
+    await page.setRequestInterception(true);
+    page.on('request', req => {
+      if (req.url().endsWith('/media-retry')) void req.respond({ status: 503 });
+      else void req.continue();
+    });
+    await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+    const selector = '.react-flow__node[data-id="film"]';
+    await page.waitForSelector(selector);
+    await page.$eval(selector, el => (el as HTMLElement).click());
+    await page.waitForSelector('.otv-order-help bdi');
+    await page.locator('.otv-media-retry-actions button').click();
+    await page.waitForNetworkIdle();
+    const result = await page.evaluate(() => {
+      const dock = document.querySelector('.otv-visual-dock')!.getBoundingClientRect();
+      const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const selection = window.getSelection()!;
+      selection.selectAllChildren(document.querySelector('.otv-order-help bdi')!);
+      return {
+        warning: rect('.otv-media-retry > span').top >= dock.top,
+        footer: rect('.otv-dock-footer-bar').bottom <= dock.bottom,
+        exact: selection.toString() === document.querySelector('.otv-order-help bdi')!.textContent,
+      };
+    });
+    if (browserTestConfig.screenshots) {
+      await mkdir(browserTestConfig.screenshots, { recursive: true });
+      await page.screenshot({ path: join(browserTestConfig.screenshots, 'long.png') });
+    }
+    assert.deepEqual(result, { warning: true, footer: true, exact: true });
+  } finally { await browser.close(); }
+});
+
+test('the mounted account adapter can recover a single video without exposing billing controls', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+  const { accountStatus } = await import('../web/src/platform/capabilities.ts');
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { mediaBatches: true });
+  const { store, executor } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Sunrise' });
+  const node = createVideoNode('film', 'Sunrise', 'Sunrise at sea');
+  await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+  state.pollFailure = { status: 401, body: {} };
+  await assert.rejects(executor.runNode(project.id, canvas.id, node.id));
+  state.pollFailure = undefined;
+  const [order] = (await store.getProject(project.id)).videoOrders!;
+  await store.addProjectCost(project.id, 0, { ...order, waitTimedOut: true });
+  const account = accountStatus({
+    state: 'signed-in', user: { id: 'fixture' },
+    workspace: { id: state.workspace, name: 'Studio', role: 'owner' },
+  });
+  assert.equal(account.accountScope, undefined);
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1024, height: 720 });
+    await page.setRequestInterception(true);
+    page.on('request', req => {
+      if (new URL(req.url()).pathname === '/api/account/status') {
+        void req.respond({ contentType: 'application/json', body: JSON.stringify({ account }) });
+      } else void req.continue();
+    });
+    await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+    const selector = '.react-flow__node[data-id="film"]';
+    await page.waitForSelector(selector);
+    await page.$eval(selector, el => (el as HTMLElement).click());
+    await page.waitForSelector('.otv-media-retry', { timeout: 5000 });
+    assert.equal(await page.$('[data-testid="copy-media-task"], [data-testid="media-account-settings"]'), null);
+    assert.ok(!(await page.$eval('.otv-media-retry', el => el.textContent!)).includes(order.taskId));
+    assert.ok(!(await page.$eval(selector, el => el.textContent!)).includes(order.taskId));
+    const run = '[data-testid="dock-run-btn"]';
+    assert.ok(await page.$(run), 'Keep the original single video action');
+    await page.click(run);
+    await t.waitFor(async () => assert.equal((await store.getProject(project.id)).videoOrders![0].status, 'saved'),
+      { timeout: 10000 });
+    assert.equal(state.requests.length, 1);
+  } finally { await browser.close(); }
+});

@@ -65,7 +65,7 @@ for (const enabled of [true, false]) {
               await page.screenshot({ path: path.join(screenshots, locale + '-unknown.png') });
             }
             previewUnavailable = false;
-            await page.click('.otv-media-retry-actions button');
+            await page.locator('.otv-media-retry-actions button').click();
           }
           if (enabled) await page.waitForSelector('[data-testid="media-retry"][data-state="' + status + '"]', { timeout: 7000 });
           if (['retry', 'expired', 'check', 'lookup'].includes(status)) {
@@ -202,7 +202,7 @@ test('a pending custom video receipt points back to its provider after a model s
       assert.ok(offlineMessage.includes('custom-123') && !offlineMessage.includes('OpenDesign'), offlineMessage);
       assert.ok(await page.$('[data-testid="copy-media-task"]'));
       offline = false;
-      await page.click('.otv-media-retry-actions button');
+      await page.locator('.otv-media-retry-actions button').click();
       await page.waitForFunction(() => !document.querySelector('[data-testid="media-retry"]') &&
         document.querySelector('[data-testid="media-order-help"]'));
       const message = await page.$eval(help, el => el.textContent!);

@@ -38,6 +38,7 @@ Counts, task IDs and estimates are dynamic. Examples use one completed item, two
 | hint | 请在节点上核对已完成的结果和费用后再生成。 | Check completed items and costs on the node before generating again. | 再生成する前にノードで完了済みの結果と料金を確認してください。 | 다시 생성하기 전에 노드에서 완료된 결과와 요금을 확인하세요. |
 | Video without ID | 未收到任务号，请先核对原工作区的订单。重新下单可能会扣两次费用。 | No task ID was received. Check orders in the original workspace first. You may be charged twice if you place a new order. | タスク ID を受信できませんでした。元のワークスペースで注文を確認してください。再注文すると二重に課金される可能性があります。 | 작업 ID를 받지 못했습니다. 먼저 기존 워크스페이스에서 주문을 확인하세요. 다시 주문하면 요금이 두 번 청구될 수 있습니다. |
 | Video · switchedPending | 原订单（custom-123）还没有结果。当前设置还没提交，重新下单可能会扣两次费用。 | The original order (custom-123) is still pending. The current settings haven’t been submitted. Placing a new order may result in two charges. | 元の注文（custom-123）はまだ結果が出ていません。現在の設定ではまだ送信していません。再注文すると二重に課金される可能性があります。 | 기존 주문(custom-123)의 결과가 아직 나오지 않았습니다. 현재 설정으로는 아직 제출하지 않았습니다. 다시 주문하면 요금이 두 번 청구될 수 있습니다. |
+| Video · masked platform ID | 原订单（…）还没有结果。当前设置还没提交，重新下单可能会扣两次费用。 | The original order (…) is still pending. The current settings haven’t been submitted. Placing a new order may result in two charges. | 元の注文（…）はまだ結果が出ていません。現在の設定ではまだ送信していません。再注文すると二重に課金される可能性があります。 | 기존 주문(…)의 결과가 아직 나오지 않았습니다. 현재 설정으로는 아직 제출하지 않았습니다. 다시 주문하면 요금이 두 번 청구될 수 있습니다. |
 | Video · switchedEdit | 原订单（custom-123）还没有结果。当前视频还没提交，重新下单可能会扣两次费用。 | The original order (custom-123) is still pending. The current video hasn’t been submitted. Placing a new order may result in two charges. | 元の注文（custom-123）はまだ結果が出ていません。現在の動画はまだ送信されていません。再注文すると二重に課金される可能性があります。 | 기존 주문(custom-123)의 결과가 아직 나오지 않았습니다. 현재 영상은 아직 제출되지 않았습니다. 다시 주문하면 요금이 두 번 청구될 수 있습니다. |
 | Video · newEdit | 用当前视频重新下单 | Order with current video | 現在の動画で再注文 | 현재 동영상으로 다시 주문 |
 | Video · orderChanged | 视频订单已变化，未提交新订单。请核对后再操作。 | The video order changed. No new order was placed. Check it and try again. | 動画の注文が変わりました。新規注文は送信していません。確認してからやり直してください。 | 영상 주문이 변경되었습니다. 새 주문은 넣지 않았습니다. 확인한 뒤 다시 시도하세요. |
@@ -89,3 +90,11 @@ The original account and workspace show the following menu labels.
 | 日本語 | 한국어 |
 | --- | --- |
 | ![ja-JP owner-1](ja-JP-owner-1.png) | ![ko-KR owner-1](ko-KR-owner-1.png) |
+
+## Narrow windows
+
+With the feature enabled, a platform task ID is shown in the verified dock. The timeout notice omits the raw ID and the changed-settings notice masks it. A host without a comparable account scope keeps the original recovery controls but cannot display the platform ID or billing shortcut.
+
+The highlighted custom task ID below contains consecutive spaces. The selection preserves the full ID. The receipt scrolls independently so the warning and footer remain visible at 1024 × 720.
+
+![Long custom task ID at 1024 × 720](zh-CN-long.png)

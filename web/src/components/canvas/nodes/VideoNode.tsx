@@ -117,6 +117,8 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  // Platform task IDs appear only in the owner-verified dock when batches are enabled.
+  const mediaBatches = useAppStore(s => s.health?.mediaBatches);
   const defaultModels = useAppStore((s) => s.userSettings.defaultModels);
   const updateNode = useAppStore((s) => s.updateNode);
   const selectNode = useAppStore((s) => s.selectNode);
@@ -305,7 +307,9 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       {switchedOrder && nodeData.status !== 'running' && nodeData.status !== 'queued' ? (
         <div role="status" className="nodrag" data-testid="video-order-switched"
           style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
-          <div>{(editOrder ? copy.switchedEdit : copy.switchedPending)(switchedOrder.taskId)}</div>
+          <div>{(editOrder ? copy.switchedEdit : copy.switchedPending)(
+            mediaBatches && !switchedOrder.compatible && switchedOrder.taskId ? '…' : switchedOrder.taskId,
+          )}</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-8)', marginTop: 'var(--od-space-8)' }}>
             <Button type="button" size="sm" variant="secondary" disabled={checking}
               data-testid="check-original-video-order"
@@ -330,7 +334,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       ) : order && nodeData.status !== 'running' && (
         <div role="status" className="nodrag" style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
           <div>{order.status === 'pending' ? pendingOrderNotice(copy, order.waitTimedOut) : copy.ready}</div>
-          <div className="otv-muted">{order.taskId}</div>
+          {(!mediaBatches || order.compatible) && <div className="otv-muted">{order.taskId}</div>}
           {order.supersededBy && <div className="otv-muted">{copy.superseded}</div>}
           <Button type="button" size="sm" variant="secondary" disabled={checking}
             data-testid="check-video-task"
