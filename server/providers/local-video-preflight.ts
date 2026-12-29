@@ -173,3 +173,9 @@ export async function probeVideoNodes(base: string, headers: Record<string, stri
     return { missingVideoNodes, message: missingVideoNodes.join(', ') + ' · ' + videoWarning['en-US'] };
   }
 }
+
+export async function probeStandaloneFreeVideo(baseUrl: string, headers: Record<string, string>, signal?: AbortSignal) {
+  const info = await discover(baseUrl + '/freevideo/capabilities', headers, signal);
+  if (!record(info) || (info.status !== 'ready' && !info.machine)) return;
+  return info as { status?: string; machine?: { gpu_name?: string } };
+}

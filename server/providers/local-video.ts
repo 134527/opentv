@@ -3,8 +3,13 @@ import { h3ReferenceImages, probeH3cWeights, readH3Output, resolveH3cExecutable,
 import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
 import { downloadLocalImage, readLocalImageOutputs } from './local-image-output.ts';
 import { withComfyPromptCancellation } from './comfy-cancel.ts';
-import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
+import { localFailure, localResponseError } from './local-diagnostics.ts';
 import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow } from './comfy-workflow.ts';
+import { buildAuthHeaders, cleanHttpBaseUrl, DEFAULT_LOCAL_H3_URL, withTimeout } from './local-http.ts';
+import { freeVideoImageInfo, generateViaFreeVideoImage } from './freevideo-image.ts';
+import { assertFreeVideoReferences, buildFreeVideoGraph } from './freevideo-native.ts';
+import { probeStandaloneFreeVideo } from './local-video-preflight.ts';
+import { resolveInputMedia, uploadComfyImage } from './local-upload.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
 import { fetchLocalOutput } from './local-output-download.ts';
@@ -15,7 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
 import { bundledH3, bundledMediaEnv, computeH3cDimensions, hasBundledH3, scaleLocalDimensions, verifyBundledH3 } from './h3-runtime.ts';
 import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import {
   buildH3NcnnArgs,
   computeH3NcnnDimensions,
@@ -37,14 +42,12 @@ import {
 import {
   type ComfyHistoryOutputItem,
   readComfyPromptResponse,
-  readComfyUploadName,
   comfyPromptNodeLabel,
   extractComfyOutputs,
   collectComfyOutputs,
   readComfyHistoryEntry,
 } from './comfy-output.ts';
 import { localVideoJobState } from './local-video-job.ts';
-import { localImageInput } from './local-image-format.ts';
 import { buildLocalVideoModels, builtInVideoInputs } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
@@ -54,7 +57,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { LocalH3DoctorReport, ModelDescriptor, ProviderConfig, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
-export const DEFAULT_LOCAL_H3_URL = 'http://127.0.0.1:8188';
+export { DEFAULT_LOCAL_H3_URL };
 
 export interface LocalMediaOutput {
   buffer: Buffer;
@@ -110,22 +113,6 @@ let doctorCache: { repoRoot: string; fetchedAt: number; report: LocalH3DoctorRep
 
 export function clearLocalH3DoctorCache(): void {
   doctorCache = null;
-}
-
-function cleanHttpBaseUrl(baseUrl?: string): string {
-  const trimmed = (baseUrl || DEFAULT_LOCAL_H3_URL).trim().replace(/\/+$/, '');
-  return trimmed || DEFAULT_LOCAL_H3_URL;
-}
-
-function buildAuthHeaders(apiKey?: string, extra: Record<string, string> = {}): Record<string, string> {
-  const headers: Record<string, string> = { 'User-Agent': 'OpenTV/1.0', ...extra };
-  if (apiKey?.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
-  return headers;
-}
-
-function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-  const t = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, t]) : t;
 }
 
 export { detectLocalVideoEngine, type LocalVideoEngine };
@@ -259,21 +246,15 @@ export async function testLocalVideoConnection(
       signal: withTimeout(signal, 5_000),
     });
     if (!res.ok && engine === 'freevideo') {
-      const cap = await fetch(`${baseUrl}/freevideo/capabilities`, {
-        method: 'GET',
-        headers: buildAuthHeaders(provider.apiKey, { Accept: 'application/json' }),
-        signal: withTimeout(signal, 5_000),
-      });
-      if (cap.ok) {
-        const info = await cap.json().catch(() => null);
-        if (info?.status === 'ready' || info?.machine) {
-          return {
-            ok: true,
-            message: `Connected to local FreeVideo (standalone${info?.machine?.gpu_name ? ` · ${info.machine.gpu_name}` : ''})`,
-            modelCount: Math.max(modelCount, 1),
-            latencyMs: Date.now() - startedAt,
-          };
-        }
+      const info = await probeStandaloneFreeVideo(baseUrl, buildAuthHeaders(provider.apiKey), signal);
+      if (info) {
+        const gpu = info.machine?.gpu_name;
+        return {
+          ok: true,
+          message: `Connected to local FreeVideo (standalone${gpu ? ` · ${gpu}` : ''})`,
+          modelCount: Math.max(modelCount, 1),
+          latencyMs: Date.now() - startedAt,
+        };
       }
     }
     if (!res.ok) {
@@ -306,65 +287,6 @@ function computeDimensions(
   return scaleLocalDimensions(aspectRatio, shortSide, multiple);
 }
 
-async function resolveInputMedia(
-  input: string | Buffer,
-  fallbackName: string,
-  signal?: AbortSignal,
-): Promise<{ buffer: Buffer; filename: string; mimeType: string }> {
-  if (Buffer.isBuffer(input)) {
-    return localImageInput(input, fallbackName);
-  }
-  const trimmed = input.trim();
-  if (trimmed.startsWith('data:')) {
-    const match = /^data:([^;,]+);base64,(.+)$/i.exec(trimmed);
-    if (!match) throw new Error('Invalid data URL for local video input media');
-    return localImageInput(Buffer.from(match[2], 'base64'), fallbackName, match[1]);
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    const res = await fetch(trimmed, { signal: withTimeout(signal, 30_000) });
-    if (!res.ok) throw localResponseError(res.status, `Failed to fetch input media (${res.status}): ${trimmed}`, 'input');
-    const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim();
-    return localImageInput(Buffer.from(await res.arrayBuffer()), fallbackName, mimeType);
-  }
-  // Local file path
-  const buf = await readFile(trimmed).catch(localFileFailure('input'));
-  return localImageInput(buf, path.basename(trimmed) || fallbackName);
-}
-
-async function uploadComfyImage(
-  kind: 'image' | 'video',
-  baseUrl: string,
-  apiKey: string | undefined,
-  media: string | Buffer,
-  fallbackName: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  const resolved = await resolveInputMedia(media, fallbackName, signal);
-  const form = new FormData();
-  const uint8 = new Uint8Array(resolved.buffer);
-  form.append('image', new Blob([uint8], { type: resolved.mimeType }), resolved.filename);
-  form.append('type', 'input');
-  // Let ComfyUI rename collisions. Queued graphs may still reference the previous upload.
-
-  const res = await fetch(`${baseUrl}/upload/image`, {
-    method: 'POST',
-    headers: buildAuthHeaders(apiKey),
-    body: form,
-    signal: withTimeout(signal, 60_000),
-  });
-  const name = await readComfyUploadName(res);
-  if (name) return name;
-  if (kind === 'image') throw new LocalImageError('backend_response');
-  const { LocalVideoError } = await import('./local-video-preflight.ts');
-  throw new LocalVideoError('response');
-}
-
-function workflowSpec(kind: 'image' | 'edit' | 'video', env: NodeJS.ProcessEnv = process.env, notes?: string) {
-  const key = kind === 'edit' ? 'OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW'
-    : kind === 'image' ? 'OPENTV_LOCAL_H3_IMAGE_WORKFLOW' : 'OPENTV_LOCAL_H3_WORKFLOW';
-  return env[key]?.trim() || parseLocalVideoNotes(notes)[key.toLowerCase()]?.trim() || '';
-}
-
 async function buildComfyVideoWorkflow(opts: {
   plan?: Awaited<ReturnType<typeof import('./local-video-preflight.ts').comfyVideoPlan>>;
   prompt: string;
@@ -379,7 +301,7 @@ async function buildComfyVideoWorkflow(opts: {
 }): Promise<Record<string, unknown>> {
   const { LocalVideoError, addComfyVideoOutput } = await import('./local-video-preflight.ts');
   if (!opts.plan) throw new LocalVideoError('invalid_request');
-  const { freeVideoNode, nativeFreeVideo, standaloneFreeVideo, checkpoint, output } = opts.plan;
+  const { freeVideoNode, checkpoint, output } = opts.plan;
   const workflow: Record<string, unknown> = {};
   let nextId = 1;
   const allocId = () => String(nextId++);
@@ -395,61 +317,15 @@ async function buildComfyVideoWorkflow(opts: {
     return link;
   }
 
-  // FreeVideoGenerate is an output node using seconds (not frames/fps) and
-  // FreeVideoReference / FreeVideoMedia nodes for reference assets.
-  const seconds = Math.max(1.625, Math.min(60, Number((opts.frames / opts.fps).toFixed(3))));
-  const nativeWidth = Math.max(256, Math.floor(opts.width / 32) * 32);
-  const nativeHeight = Math.max(256, Math.floor(opts.height / 32) * 32);
-  if (standaloneFreeVideo) {
-    const assets: Array<{ file: string; role: string }> = [];
-    if (opts.firstFrameName) assets.push({ file: opts.firstFrameName, role: 'first' });
-    if (opts.lastFrameName) assets.push({ file: opts.lastFrameName, role: 'last' });
-    for (const name of opts.refImageNames) {
-      if (!assets.some(item => item.file === name)) assets.push({ file: name, role: 'reference' });
-    }
-    const inputs: Record<string, unknown> = {
-      text: opts.prompt, width: nativeWidth, height: nativeHeight, seconds, seed: opts.seed,
-    };
-    if (assets.length) {
-      const mediaId = allocId();
-      workflow[mediaId] = { class_type: 'FreeVideoMedia', inputs: { assets: JSON.stringify(assets) } };
-      inputs.media = [mediaId, 0];
-    }
-    const genId = allocId();
-    workflow[genId] = { class_type: freeVideoNode, inputs };
-    return workflow;
-  }
+  if (buildFreeVideoGraph(workflow, {
+    plan: opts.plan, prompt: opts.prompt, width: opts.width, height: opts.height,
+    frames: opts.frames, fps: opts.fps, seed: opts.seed,
+    firstFrameName: opts.firstFrameName, lastFrameName: opts.lastFrameName, refImageNames: opts.refImageNames,
+  }, allocId, loadImage)) return workflow;
 
   const firstFrameRef = opts.firstFrameName && loadImage(opts.firstFrameName);
   const lastFrameRef = opts.lastFrameName && loadImage(opts.lastFrameName);
   const refNodeRefs = opts.refImageNames.map(loadImage);
-
-  if (freeVideoNode && nativeFreeVideo) {
-    const seen = new Set<string>();
-    for (const link of [firstFrameRef, lastFrameRef]) {
-      if (link) seen.add(link.join(':'));
-    }
-    let previous: [string, number] | undefined;
-    for (const ref of refNodeRefs) {
-      const key = ref.join(':');
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const id = allocId();
-      workflow[id] = { class_type: 'FreeVideoReference', inputs: { image: ref, ...(previous ? { previous } : {}) } };
-      previous = [id, 0];
-    }
-    const genId = allocId();
-    workflow[genId] = {
-      class_type: freeVideoNode,
-      inputs: {
-        text: opts.prompt, width: nativeWidth, height: nativeHeight, seconds, seed: opts.seed,
-        ...(firstFrameRef ? { first: firstFrameRef } : {}),
-        ...(lastFrameRef ? { last: lastFrameRef } : {}),
-        ...(previous ? { references: previous } : {}),
-      },
-    };
-    return workflow;
-  }
 
   if (freeVideoNode) {
     const genId = allocId();
@@ -803,14 +679,20 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   }
 }
 
+function workflowSpec(kind: 'image' | 'edit' | 'video', env: NodeJS.ProcessEnv = process.env, notes?: string) {
+  const key = kind === 'edit' ? 'OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW'
+    : kind === 'image' ? 'OPENTV_LOCAL_H3_IMAGE_WORKFLOW' : 'OPENTV_LOCAL_H3_WORKFLOW';
+  return env[key]?.trim() || parseLocalVideoNotes(notes)[key.toLowerCase()]?.trim() || '';
+}
+
 export function prepareLocalVideoWorkflow(
-  referenceCount: number, numbers?: Record<string, number>, env?: NodeJS.ProcessEnv, notes?: string,
+  referenceCount: number, numbers?: Record<string, number>, env?: NodeJS.ProcessEnv,
+  options?: { notes?: string; baseUrl?: string },
 ) {
-  const spec = workflowSpec('video', env, notes);
-  // Native FreeVideo chains multiple references via FreeVideoReference / FreeVideoMedia;
-  // custom workflows keep the strict placeholder check.
-  const checked = !spec && parseLocalVideoNotes(notes).engine === 'freevideo' ? 0 : referenceCount;
-  return prepareComfyVideoWorkflow(spec, checked, numbers);
+  const spec = workflowSpec('video', env, options?.notes);
+  // FreeVideo discovery decides whether the selected graph consumes every reference.
+  const freeVideo = !spec && detectLocalVideoEngine({ baseUrl: options?.baseUrl ?? '', notes: options?.notes }) === 'freevideo';
+  return prepareComfyVideoWorkflow(spec, freeVideo ? 0 : referenceCount, numbers);
 }
 
 export async function generateLocalVideo(
@@ -845,11 +727,12 @@ export async function generateLocalVideo(
     ? opts.referenceImages?.length ?? 0 : 0;
   const custom = await prepareLocalVideoWorkflow(referenceCount, {
     WIDTH: width, HEIGHT: height, FRAMES: frames, FPS: fps, SEED: seed,
-  }, env, opts.notes);
+  }, env, { notes: opts.notes, baseUrl: opts.baseUrl });
   const { comfyVideoPlan } = await import('./local-video-preflight.ts');
   const plan = custom ? undefined : await comfyVideoPlan(baseUrl, buildAuthHeaders(opts.apiKey), opts.model,
     Boolean(opts.image || opts.lastImage || opts.referenceImages?.length), opts.signal);
   opts.signal?.throwIfAborted();
+  if (!custom) assertFreeVideoReferences(plan, referenceCount);
   await opts.beforeDispatch?.();
   let firstFrameName: string | undefined;
   let lastFrameName: string | undefined;
@@ -895,81 +778,18 @@ export async function prepareLocalImageWorkflow(
 
 export async function preflightLocalImage(
   opts: Pick<LocalImageGenerationOptions, 'notes' | 'baseUrl' | 'apiKey' | 'model'>,
-  { graph, referenceCount }: PreparedImageWorkflow, signal?: AbortSignal,
+  { graph, referenceCount }: PreparedImageWorkflow, signal?: AbortSignal, nativeChecked = false,
 ) {
   signal?.throwIfAborted();
   const engine = detectLocalVideoEngine(opts);
   const edit = referenceCount > 0;
   if (graph || opts.model === 'local/minimax-h3-image' || engine === 'h3c' || engine === 'h3-ncnn') {
     const baseUrl = cleanHttpBaseUrl(opts.baseUrl?.trim() || (engine === 'tela' ? DEFAULT_TELA_URL : undefined));
+    if (engine === 'freevideo' && !graph && !nativeChecked &&
+        await freeVideoImageInfo(baseUrl, opts.apiKey, signal)) return graph;
     await checkLocalImageEndpoint(engine, baseUrl, buildAuthHeaders(opts.apiKey), edit, signal, Boolean(graph));
   }
   return graph;
-}
-
-// Standalone FreeVideo exposes a native image generation API instead of ComfyUI image nodes.
-async function freeVideoImageInfo(baseUrl: string, headers: Record<string, string>, signal?: AbortSignal) {
-  try {
-    const response = await localImageFetch(`${baseUrl}/freevideo/image-gen`, {
-      method: 'GET', headers: { Accept: 'application/json', ...headers }, redirect: 'error',
-      signal: withTimeout(signal, 8_000),
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      return;
-    }
-    const info = await response.json().catch(() => null);
-    return info?.ready && info?.token ? info as { ready: boolean; token: string } : undefined;
-  } catch (error) {
-    signal?.throwIfAborted();
-    return;
-  }
-}
-
-async function generateViaFreeVideoImage(
-  opts: LocalImageGenerationOptions & { width: number; height: number },
-  baseUrl: string, token: string, signal?: AbortSignal,
-): Promise<LocalGenerationResult> {
-  const headers = { ...buildAuthHeaders(opts.apiKey, { 'Content-Type': 'application/json' }), 'X-FreeVideo-Image': token };
-  const images: string[] = [];
-  for (const [i, ref] of (opts.referenceImages ?? []).entries()) {
-    images.push(await uploadComfyImage('image', baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, signal));
-  }
-  const body = {
-    prompt: opts.prompt, width: opts.width, height: opts.height,
-    seed: opts.seed ?? Math.floor(Math.random() * 2_147_483_647),
-    ...(images.length ? { images } : {}),
-  };
-  const startRes = await localImageFetch(`${baseUrl}/freevideo/image-gen/generate`, {
-    method: 'POST', headers, body: JSON.stringify(body), signal: withTimeout(signal, 30_000), redirect: 'error',
-  });
-  const started = await startRes.json().catch(() => ({}));
-  if (!started.job) throw new LocalImageError('invalid_request', startRes.status);
-  const deadline = Date.now() + 15 * 60_000;
-  let pollDelay = 300;
-  let finished: { file: string } | undefined;
-  while (Date.now() < deadline) {
-    signal?.throwIfAborted();
-    const statusRes = await localImageFetch(`${baseUrl}/freevideo/image-gen/status`, {
-      method: 'POST', headers, body: JSON.stringify({ job: started.job }),
-      signal: withTimeout(signal, 15_000), redirect: 'error',
-    });
-    const state = await statusRes.json().catch(() => ({}));
-    if (state.phase === 'complete' && typeof state.file === 'string') {
-      finished = state;
-      break;
-    }
-    if (state.phase === 'failed' || state.phase === 'cancelled') throw new LocalImageError('invalid_request');
-    await delay(pollDelay, undefined, { signal });
-    pollDelay = Math.min(1500, Math.round(pollDelay * 1.5));
-  }
-  if (!finished) throw new LocalImageError('engine_not_ready');
-  const file = finished.file.replace(/^freevideo-image\//, '');
-  const qs = new URLSearchParams({ filename: file, subfolder: 'freevideo-image', type: 'output' });
-  const output = await downloadLocalImage(`${baseUrl}/view?${qs}`, {
-    headers: buildAuthHeaders(opts.apiKey), signal: withTimeout(signal, 120_000),
-  }, 'local');
-  return { outputs: [output], predictionId: started.job };
 }
 
 export async function generateLocalImage(
@@ -980,22 +800,17 @@ export async function generateLocalImage(
   const references = opts.referenceImages ?? [];
   // Use the exact graph validated before consuming an execution key or uploading references.
   const prepared = opts.workflow ?? await prepareLocalImageWorkflow(opts, references.length, 0, opts.signal, env);
-  let graph: Awaited<ReturnType<typeof preflightLocalImage>>;
-  try {
-    graph = await preflightLocalImage(opts, prepared, opts.signal);
-  } catch (error) {
-    // Standalone FreeVideo has no ComfyUI image nodes; fall back to its native image API.
-    if (engine === 'freevideo' && !prepared?.graph && error instanceof LocalImageError) {
-      const base = cleanHttpBaseUrl(opts.baseUrl);
-      const freeImage = await freeVideoImageInfo(base, buildAuthHeaders(opts.apiKey), opts.signal);
-      if (freeImage) {
-        opts.signal?.throwIfAborted();
-        await opts.beforeDispatch?.();
-        return generateViaFreeVideoImage({ ...opts, width, height }, base, freeImage.token, opts.signal);
-      }
+  const baseUrl = cleanHttpBaseUrl(opts.baseUrl);
+  if (engine === 'freevideo' && !prepared.graph) {
+    // Standalone FreeVideo has no ComfyUI image nodes; use its native image API when advertised.
+    const native = await freeVideoImageInfo(baseUrl, opts.apiKey, opts.signal);
+    if (native) {
+      opts.signal?.throwIfAborted();
+      await opts.beforeDispatch?.();
+      return generateViaFreeVideoImage({ ...opts, width, height }, baseUrl, native.token, opts.signal);
     }
-    throw error;
   }
+  const graph = await preflightLocalImage(opts, prepared, opts.signal, engine === 'freevideo');
   opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
   if (engine === 'tela') {
@@ -1008,7 +823,6 @@ export async function generateLocalImage(
   }
 
   if (engine === 'sglang') {
-    const baseUrl = cleanHttpBaseUrl(opts.baseUrl);
     const imagesUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/images/generations` : `${baseUrl}/v1/images/generations`;
     const res = await localImageFetch(imagesUrl, {
       method: 'POST',
@@ -1031,7 +845,6 @@ export async function generateLocalImage(
   }
 
   // ComfyUI / FreeVideo image workflow
-  const baseUrl = cleanHttpBaseUrl(opts.baseUrl);
   const seed = opts.seed ?? Math.floor(Math.random() * 2_147_483_647);
 
   const workflow = await buildComfyImageWorkflow(

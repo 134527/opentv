@@ -24,7 +24,8 @@ import {
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
 import { hasReferenceMedia, referenceProtocol } from '../../shared/video-references.ts';
-import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
+import { compatibleMediaFallback, isArkProvider, isKnownPinnedMediaModel, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
+import { applyQwenEnvKey } from './qwen-credentials.ts';
 import { isMusicTrack, supportsCompatibleMusic } from './compatible-music.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
@@ -761,12 +762,7 @@ export class ProviderService {
     if (!stored.length) return defaults;
 
     const opened = await Promise.all(stored.map(p => openProvider(p, this.secrets, allowPartial)));
-    const dashscopeKey = env.DASHSCOPE_API_KEY?.trim();
-    for (const p of opened) {
-      if (p?.id === 'qwen-ai' && !p.apiKey?.trim() && dashscopeKey) {
-        p.apiKey = dashscopeKey;
-      }
-    }
+    opened.forEach(p => p && applyQwenEnvKey(p, env));
     const byId = new Map(opened.filter(p => typeof p?.id === 'string').map(p => [p.id, p]));
     for (const def of defaults) {
       const existing = byId.get(def.id);
@@ -1520,12 +1516,8 @@ export class ProviderService {
       if (!request.model && channel?.kind === 'openai-compatible' && audioMode === 'text-to-sfx') {
         request = { ...request, model: compatibleSfxDefault(models, channel) };
       }
-      const knownArk = (ark.length === 1 && isArkMediaModel(type, request.model) &&
-        models.some(entry => entry.providerId === ark[0].id && entry.modality === type && entry.id === request.model)) ||
-        (type === 'audio' && /^qwen-audio-[\d.]+-tts-(?:flash|plus)$/i.test(request.model) &&
-          models.some(entry => entry.providerId === 'qwen-ai' && entry.modality === 'audio' && entry.id === request.model));
       const eligible = type === 'video' ? channels.filter(p => p.kind !== 'openai-compatible' || p.apiKey?.trim()) : channels;
-      const incomplete = eligible.length > 1 && !knownArk && eligible.some(p => failed.has(p.id));
+      const incomplete = eligible.length > 1 && !isKnownPinnedMediaModel(ark, type, request.model, models) && eligible.some(p => failed.has(p.id));
       const match = matchMedia(models, type, request, incomplete, useAccount(request) ? account : []);
       if (type === 'video' && request.providerId && failed.has(request.providerId) && !match.entry && !match.conflict) {
         match.entry = pinnedCompatibleVideo(channels.find(p => p.id === request.providerId), match.model, models);
