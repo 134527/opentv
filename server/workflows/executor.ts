@@ -1827,11 +1827,11 @@ export class WorkflowExecutor {
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     const currentOrder = outstandingVideoOrder(project, canvasId, nodeId)?.id === order.id;
-    const { loadVideoResult, saveVideoOutputs, restoredVideoPatch, deliveredVideoTake, recordVideoOrder, videoRecoveryAssets } = await import('./media-batches.ts');
+    const { loadVideoResult, saveVideoOutputs, restoredVideoPatch, deliveredVideoTake, recordVideoOrder, videoRecoveryAssets, videoFailureMessage } = await import('./media-batches.ts');
     const { buffer, attached, failureMessage } = await loadVideoResult(this.store, projectId, order,
       this.providers.recoverVideo.bind(this.providers), this.jobs.get(order.jobId ?? order.id)?.videoTask, !!workflow?.manual, signal, workflow?.locale);
     if (!buffer && order.status === 'failed' && currentOrder) return { ...await restoreOrderFailure(this.store, project, order,
-      failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
+      failureMessage ?? videoFailureMessage(order, this.store.mediaBatches, false),
       revision, this.setNodeStatus.bind(this), canAccessProject, workflow), failureMessage };
     if (!buffer && !attached) return { status: order.status, waitTimedOut: order.waitTimedOut };
     signal?.throwIfAborted();
@@ -2196,7 +2196,7 @@ export class WorkflowExecutor {
             if ('code' in result && result.code === inputImageCode && (!continueAfterFailure || !result.detached)) {
               throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
             }
-            throw new NodeValidationError((!taskId && 'failureMessage' in result && result.failureMessage) || `Cloud task ${taskId} failed. No new order placed. / 云端任务（${taskId}）未成功，未重复下单。`);
+            throw new NodeValidationError((!taskId && 'failureMessage' in result && result.failureMessage) || helpers.videoFailureMessage(order, this.store.mediaBatches, true));
           }
           if (!result.canvas) throw new VideoPendingError(taskId, order.waitTimedOut ?? false, switched ? { orderId: order.id, nodeId } : undefined);
           if (guarded && (!order.batch || order.completionDigest !== receipt.completionDigest)) await receipt.rememberRecovery(jobId);

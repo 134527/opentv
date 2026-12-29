@@ -6,7 +6,7 @@ The retry panel uses the original receipt. OpenDesign users can compare time, mo
 
 ## Copy
 
-Counts, task IDs and estimates are dynamic. Examples use one completed item, two missing items and three total. The table includes both branches of the completion message, the red strip, notices, actions, copy feedback and related existing video confirmation text. Existing video messages that currently fall back to English are shown as rendered.
+Counts, task IDs and estimates are dynamic. Examples use one completed item, two missing items and three total. The table includes both branches of the completion message, the red strip, notices, actions, copy feedback and related existing video confirmation text. Existing video messages that currently fall back to English are shown as rendered. Both server failure messages use the same bilingual text across locales.
 
 | Surface | 简体中文 | English | 日本語 | 한국어 |
 | --- | --- | --- | --- | --- |
@@ -61,6 +61,8 @@ Counts, task IDs and estimates are dynamic. Examples use one completed item, two
 | Video · timeout notification | 等待超时，云端任务可能仍在处理中，仍可能扣费。 … | Local wait timed out. The cloud task may still be processing and charges may apply. … | Local wait timed out. The cloud task may still be processing and charges may apply. … | Local wait timed out. The cloud task may still be processing and charges may apply. … |
 | Video · unconfirmed notification | 提交结果待确认，请勿重复下单。可稍后继续查询并取回。 … | Submission result pending confirmation. Do not place another order. Check and recover later. … | Submission result pending confirmation. Do not place another order. Check and recover later. … | Submission result pending confirmation. Do not place another order. Check and recover later. … |
 | Video · pending notification | 平台已接单，仍可能扣费 … | Accepted. Charges may still apply. … | Accepted. Charges may still apply. … | Accepted. Charges may still apply. … |
+| Video · failed receipt | Cloud video task … failed. / 云端视频任务（…）未成功。 | Cloud video task … failed. / 云端视频任务（…）未成功。 | Cloud video task … failed. / 云端视频任务（…）未成功。 | Cloud video task … failed. / 云端视频任务（…）未成功。 |
+| Video · failed recheck | Cloud task … failed. No new order placed. / 云端任务（…）未成功，未重复下单。 | Cloud task … failed. No new order placed. / 云端任务（…）未成功，未重复下单。 | Cloud task … failed. No new order placed. / 云端任务（…）未成功，未重复下单。 | Cloud task … failed. No new order placed. / 云端任务（…）未成功，未重复下单。 |
 
 ## Browser captures
 
@@ -85,6 +87,7 @@ The examples below use a simulated 401 while polling a submitted video. Switchin
 
 | Scenario | 简体中文 | English |
 | --- | --- | --- |
+| Saved failure · other account | ![Chinese failure notice](zh-CN-failed.png) | ![English failure notice](en-US-failed.png) |
 | Task queue · other workspace | ![Chinese task queue](zh-CN-queue.png) | ![English task queue](en-US-queue.png) |
 | Other workspace · single video | ![zh-CN workspace-1](zh-CN-workspace-1.png) | ![en-US workspace-1](en-US-workspace-1.png) |
 | Other workspace · batch | ![zh-CN workspace-2](zh-CN-workspace-2.png) | ![en-US workspace-2](en-US-workspace-2.png) |

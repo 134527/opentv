@@ -250,3 +250,42 @@ test('a failed preview makes no claim about whether the original order was submi
     assert.doesNotMatch(copy.previewError, /未提交|nothing was submitted|送信していません|제출하지 않았습니다/i);
   }
 });
+
+for (const action of ['run', 'recover'] as const) {
+  test(action + ' failure keeps the platform task ID out of error text', async t => {
+    const { args, state, store, studio, submit, view } = await setup(t, 'video', 1);
+    state.pollFailure = { status: 401, body: {} };
+    assert.ok(!(await submit()).ok);
+    state.pollFailure = undefined;
+    state.pollHandler = () => ({ status: 'failed' });
+    const [order] = (await store.getProject(args[0])).videoOrders!;
+    assert.equal(order.taskId, 'vwt_1');
+    if (action === 'run') {
+      const response = await submit();
+      assert.ok(!response.ok);
+      assert.doesNotMatch(await response.text(), /vwt_1/);
+    } else {
+      await studio.executor.recoverVideoOrder(args[0], order.id);
+    }
+    const message = (await store.getCanvas(args[0], args[1])).nodes[0].data.errorMessage;
+    assert.ok(message);
+    assert.doesNotMatch(message, /vwt_1/);
+    assert.equal((await store.getProject(args[0])).videoOrders![0].taskId, order.taskId);
+    assert.equal(await view(), null);
+    assert.equal(state.requests.length, 1);
+  });
+}
+
+test('failure messages preserve custom IDs and flag-off behavior', async () => {
+  const { videoFailureMessage, maskedVideoFailure } = await import('../shared/video-failure-message.ts');
+  const order = { id: 'order', taskId: 'task-$&', canvasId: 'canvas', nodeId: 'video', status: 'failed' as const,
+    accountHash: 'fixture', take: { id: 'take', modelId: 'model', prompt: '', createdAt: '' } };
+  const custom = { ...order, compatible: { providerId: 'custom', protocol: 'openai-videos' as const } };
+  for (const rechecked of [true, false]) {
+    const original = videoFailureMessage(order, false, rechecked);
+    assert.ok(original.includes(order.taskId));
+    assert.equal(videoFailureMessage(custom, true, rechecked), original);
+    assert.equal(maskedVideoFailure(original, [custom], order.canvasId, order.nodeId), original);
+    assert.ok(!maskedVideoFailure(original, [order], order.canvasId, order.nodeId).includes(order.taskId));
+  }
+});

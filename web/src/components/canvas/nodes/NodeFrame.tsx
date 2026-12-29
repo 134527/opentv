@@ -1,3 +1,4 @@
+import { maskedVideoFailure } from '@shared/video-failure-message';
 import { useMediaRetry } from '../MediaRetryActions';
 import { failureGuide, localizeWorkflowSummary, warningCount } from '@/i18n/workflow-failure';
 import { editRecoveryId } from '../editRecovery';
@@ -154,11 +155,15 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const tierFailure = data.errorCode === 'tier_limit_exceeded';
   const currentPlan = useAppStore(s => tierFailure && s.accountStatus?.signedIn ? planLabel(s) : undefined);
   const showTierUpgrade = currentPlan && !isPaidMultimodalPlan(currentPlan);
+  // Older projects can contain the task ID in both halves of a saved failure.
+  const rawError = useAppStore(s => mediaBatches && nodeType === 'video' && data.errorMessage
+    ? maskedVideoFailure(data.errorMessage, s.getActiveProject()?.videoOrders, s.activeCanvasId, id)
+    : data.errorMessage);
   const errorMessage = tierFailure && !isVideoDownloadFailure
     ? membership[locale].tierFailure
     : isVideoDownloadFailure
-      ? sanitizeUserErrorMessage(data.errorMessage, isZh)
-      : mediaLimitMessage(data.errorCode, isZh) ?? localMediaMessage(data.errorMessage, locale) ?? sanitizeUserErrorMessage(data.errorMessage, isZh);
+      ? sanitizeUserErrorMessage(rawError, isZh)
+      : mediaLimitMessage(data.errorCode, isZh) ?? localMediaMessage(data.errorMessage, locale) ?? sanitizeUserErrorMessage(rawError, isZh);
   const rejectedInput = isError && (!data.errorCode || data.errorCode === 'input_image_rejected') && (nodeType === 'video' || nodeType === 'image') &&
     !!errorMessage && isContentSafetyError(errorMessage);
   const hasOpenOrder = useAppStore(s => rejectedInput && nodeType === 'video' &&

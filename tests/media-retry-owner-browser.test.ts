@@ -218,3 +218,37 @@ test('the mounted account adapter can recover a single video without exposing bi
     assert.equal(state.requests.length, 1);
   } finally { await browser.close(); }
 });
+
+test('a saved failure from an older project hides the platform ID after an account switch', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { mediaBatches: true });
+  const { store } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Sunrise' });
+  const node = createVideoNode('film', 'Sunrise', 'Sunrise at sea', {
+    status: 'error', errorMessage: 'Cloud video task vwt_1 failed. / 云端视频任务（vwt_1）未成功。',
+  });
+  await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+  await store.addProjectCost(project.id, 0, {
+    id: 'order', taskId: 'vwt_1', canvasId: canvas.id, nodeId: node.id, status: 'failed',
+    workspaceId: 'ws_team', accountHash: 'fixture', take: { id: 'take', createdAt: '', modelId: node.data.model, prompt: 'Sunrise' },
+  });
+  await state.switchAccount();
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  try {
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      await studio.providers.updateUserSettings({ locale });
+      const page = await browser.newPage();
+      await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+      const strip = await page.waitForSelector('.otv-node-error-strip', { timeout: 6000 });
+      assert.doesNotMatch(await strip!.evaluate(el => el.textContent + el.getAttribute('title')), /vwt_1/);
+      if (browserTestConfig.screenshots) {
+        await mkdir(browserTestConfig.screenshots, { recursive: true });
+        await page.waitForNetworkIdle();
+        await strip!.screenshot({ path: join(browserTestConfig.screenshots, locale + '-failed.png') });
+      }
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});

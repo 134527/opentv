@@ -9,6 +9,7 @@ export {
   ImageBatch, ImageReservations, accountImage, checkImageOwner, imageLedger, imageState, implicitAccount,
   reserveImage, settleImageReceipt,
 } from './image-batches.ts';
+export { videoFailureMessage } from '../../shared/video-failure-message.ts';
 export * from './video-batch.ts';
 export * from './video-output.ts';
 export * from './video-reservation.ts';

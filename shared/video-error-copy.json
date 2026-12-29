@@ -1,4 +1,6 @@
 {
+  "videoOrderFailed": "Cloud video task {id} failed. / 云端视频任务（{id}）未成功。",
+  "videoOrderRecheckFailed": "Cloud task {id} failed. No new order placed. / 云端任务（{id}）未成功，未重复下单。",
   "firstLastModeRequired": {
     "zh-CN": "请切换到首尾帧模式，并为当前模型提供首帧和尾帧图片。",
     "en-US": "Select first-last-frame mode and provide both images for this model."
