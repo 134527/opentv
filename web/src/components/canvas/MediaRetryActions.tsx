@@ -67,7 +67,7 @@ export function useMediaRetry(node: CanvasNode, canvas: CanvasDocument | undefin
   return { retry, receipt, refresh: () => { if (key) previews.get(key)?.refresh(); } };
 }
 
-function MediaOrderHelp({ taskId, channel }: { taskId?: string; channel: 'account' | 'byok' | 'unknown' }) {
+function MediaOrderHelp({ taskId, channel }: { taskId?: string; channel: 'account' | 'byok' }) {
   const { mediaRetry: copy } = useI18n();
   const openModal = useAppStore(s => s.openModal);
   const showConsole = useAppStore(s => s.standalone && showPricing(s) && !s.sessionExpired &&
@@ -85,13 +85,13 @@ function MediaOrderHelp({ taskId, channel }: { taskId?: string; channel: 'accoun
   };
   return (
     <div className="otv-order-help" data-testid="media-order-help">
-      {channel !== 'byok' && <div className="otv-order-direction">{copy.usage}</div>}
-      {channel !== 'byok' && showConsole && (
+      {channel === 'account' && <div className="otv-order-direction">{copy.usage}</div>}
+      {channel === 'account' && showConsole && (
         <Button type="button" size="xs" variant="outline" data-testid="media-account-settings" onClick={() => openModal('settings', 'account')}>
           {copy.console}
         </Button>
       )}
-      {channel !== 'account' && <div className="otv-order-direction">{copy.byok}</div>}
+      {channel === 'byok' && <div className="otv-order-direction">{copy.byok}</div>}
       {taskId && <div>
         {copy.task} <bdi style={{ userSelect: 'all' }}>{taskId}</bdi>{' '}
         <Button type="button" data-testid="copy-media-task" size="xs" variant="outline" onClick={copyId}>{copy.copy}</Button>
@@ -115,9 +115,9 @@ export function MediaRetryActions({ retry, receipt, refresh, run, cost, blocked 
   const action = (type: MediaChoice['action']) => () => run({ action: type, version });
   return (
     <div className="otv-media-retry" data-testid="media-retry" data-state={state} role="status">
-      {!receiptHelp && <span>{state === 'partial' ? copy.partial(saved) : copy[state]}</span>}
+      <span>{retry === 'error' ? copy.previewError : state === 'partial' ? copy.partial(saved) : copy[state]}</span>
       {state !== 'partial' && state !== 'changed' && (
-        retry === 'error' ? receiptHelp ?? <MediaOrderHelp channel="unknown" /> :
+        retry === 'error' ? receiptHelp ?? <div className="otv-order-help">{copy.unknown}</div> :
           <MediaOrderHelp key={retry.version} channel="account" taskId={retry.taskId} />
       )}
       <div className="otv-media-retry-actions">

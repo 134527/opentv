@@ -37,10 +37,13 @@ for (const enabled of [true, false]) {
           await studio.providers.updateUserSettings({ locale });
           const page = await browser.newPage();
           await page.setViewport({ width: 1600, height: 1120 });
+          let previewUnavailable = status === 'retry';
           await page.setRequestInterception(true);
           page.on('request', request => {
             if (request.url().endsWith('/media-retry')) previews++;
-            if (request.url().endsWith('/api/models/estimate')) {
+            if (previewUnavailable && request.url().endsWith('/media-retry')) {
+              void request.respond({ status: 503 });
+            } else if (request.url().endsWith('/api/models/estimate')) {
               void request.respond({ contentType: 'application/json', body: JSON.stringify({
                 costUsd: 0.02, confirmedCredits: 200, expiresAt: new Date(Date.now() + 60_000).toISOString(),
               }) });
@@ -51,6 +54,14 @@ for (const enabled of [true, false]) {
           await page.waitForSelector(selector);
           await page.$eval(selector, element => (element as HTMLElement).click());
           await page.waitForSelector('.otv-param-dock');
+          if (previewUnavailable) {
+            await page.waitForSelector('[data-testid="media-retry"][data-state="check"]');
+            assert.equal(await page.$('[data-testid="media-account-settings"]'), null);
+            const fallback = await page.$eval('[data-testid="media-retry"]', el => el.textContent!);
+            assert.match(fallback, /OpenDesign.*API/);
+            previewUnavailable = false;
+            await page.click('.otv-media-retry-actions button');
+          }
           if (enabled) await page.waitForSelector('[data-testid="media-retry"][data-state="' + status + '"]', { timeout: 7000 });
           if (['retry', 'expired', 'check', 'lookup'].includes(status)) {
             const expected = status === 'lookup'
@@ -181,6 +192,8 @@ test('a pending custom video receipt points back to its provider after a model s
       const help = '[data-testid="media-order-help"]';
       await page.waitForSelector(help, { timeout: 5000 });
       const offlineMessage = await page.$eval(help, el => el.textContent!);
+      const panel = await page.$eval('[data-testid="media-retry"]', el => el.textContent!);
+      assert.match(panel, /无法确认是否已扣费|Charge unconfirmed/);
       assert.ok(offlineMessage.includes('custom-123') && !offlineMessage.includes('OpenDesign'), offlineMessage);
       assert.ok(await page.$('[data-testid="copy-media-task"]'));
       offline = false;
