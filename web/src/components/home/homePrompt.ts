@@ -1,18 +1,54 @@
+import { useCallback, useMemo, useRef, useState } from 'react';
+import type { AccountStatus } from '@shared/types';
 import { agentDraftScope, homeDraftKey } from '../../store/draftScope';
-import type { AppState } from '../../store/useAppStore';
 import type { Preferences } from '../../store/preferences';
 
 // Only shadow storage while a write is unavailable. A successful write lets
 // subsequent mounts pick up edits made in other tabs again.
 const pending = new WeakMap<Preferences, Map<string, string>>();
 
-// Keep unassigned edits separate from signed-out drafts until bootstrap confirms the owner.
-export function startupHomePrompt(preferences: Preferences, startup: AppState['startupHomePrompt']) {
+export interface StartupHomePrompt {
+  value?: string;
+  save?: (account: AccountStatus) => void;
+  resolved?: ReturnType<typeof homePrompt>;
+}
+
+export function useHomePrompt(preferences: Preferences, scope: string, key?: string, startup?: StartupHomePrompt) {
+  const draft = useMemo(() => startup ? startupHomePrompt(preferences, startup) : homePrompt(preferences, scope, key),
+    [preferences, scope, key, startup]);
+  const [edited, setEdited] = useState<{ draft: typeof draft; value: string }>();
+  const editVersion = useRef(0);
+  const prompt = useMemo(() => edited?.draft === draft ? edited.value : draft.read(), [draft, edited]);
+  const setPrompt = useCallback((next: React.SetStateAction<string>) => {
+    const value = typeof next === 'function' ? next(prompt) : next;
+    editVersion.current++;
+    draft.write(value);
+    setEdited({ draft, value });
+  }, [draft, prompt]);
+
+  function captureSubmission() {
+    const version = editVersion.current;
+    return () => {
+      // A later edit can have the same text. A different tab can also change storage.
+      if (editVersion.current !== version || draft.read() !== prompt) return false;
+      setPrompt('');
+      return true;
+    };
+  }
+  return { prompt, setPrompt, captureSubmission };
+}
+
+// A launch can outlive startup. Its callback must still see the original draft after handoff.
+export function startupHomePrompt(preferences: Preferences, startup: StartupHomePrompt) {
   return {
-    read: () => startup.value ?? '',
+    read: () => startup.resolved?.read() ?? startup.value ?? '',
     write(value: string) {
+      if (startup.resolved) return startup.resolved.write(value);
       startup.value = value;
-      startup.save = account => homePrompt(preferences, agentDraftScope(account), homeDraftKey(account)).write(value);
+      startup.save = account => {
+        startup.resolved = homePrompt(preferences, agentDraftScope(account), homeDraftKey(account));
+        startup.resolved.write(value);
+      };
     },
   };
 }

@@ -55,7 +55,7 @@ import {
 } from '../../utils/composerFiles';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 import { HomeImportMenu } from './HomeImportMenu';
-import { homePrompt, startupHomePrompt } from './homePrompt';
+import { useHomePrompt } from './homePrompt';
 import { HomeExamples } from './HomeExamples';
 import { HomeSeedanceBanner } from './HomeSeedanceBanner';
 import { ProjectListNotice } from './ProjectListNotice';
@@ -103,21 +103,13 @@ export function HomeView() {
   const drafts = useAppStore((s) => s.preferences);
   const scope = agentDraftScope(accountStatus);
   const storageKey = homeDraftKey(accountStatus);
-  const startup = useAppStore((s) => s.accountStatus ? null : s.startupHomePrompt);
+  const startup = useAppStore((s) => s.accountStatus ? undefined : s.startupHomePrompt);
   // Show the submitted draft while setup awaits confirmation without copying it to the signed-in account.
   const setupPrompt = useAppStore(s => s.modal?.kind === 'provider-setup' && s.modal.pendingAction?.kind === 'home-launch'
     ? s.modal.pendingAction.draft.content : undefined);
-  const draft = useMemo(() => startup ? startupHomePrompt(drafts, startup) : homePrompt(drafts, scope, storageKey),
-    [drafts, scope, storageKey, startup]);
-  const [edited, setEdited] = useState<{ draft: typeof draft; value: string }>();
-  const prompt = useMemo(() => edited?.draft === draft ? edited.value : draft.read(), [draft, edited]);
+  const { prompt, setPrompt, captureSubmission } = useHomePrompt(drafts, scope, storageKey, startup);
   const [draftTracking] = useState(createHomeDraftTracking);
   const composingRef = useRef<boolean>(false);
-  const setPrompt = useCallback((next: React.SetStateAction<string>) => {
-    const value = typeof next === 'function' ? next(prompt) : next;
-    draft.write(value);
-    setEdited({ draft, value });
-  }, [draft, prompt]);
   const example = useExampleReplacement(scope, { title: '', text: prompt }, next => setPrompt(next.text));
   const markDraftEditedIfNeeded = (value: string) => {
     if (composingRef.current) return;
@@ -517,6 +509,13 @@ export function HomeView() {
     if (busy || (!trimmedPrompt && filesToUpload.length === 0)) return;
     const safeModel = normalizeTrackingModelId(selectedModelId);
     const draftId = draftTracking.id(scope);
+    const clearSubmitted = captureSubmission();
+    const onAccepted = () => {
+      if (!clearSubmitted()) return;
+      draftTracking.reset(scope);
+      setMentions([]);
+      clearStagedFiles();
+    };
     trackUiClick('home_composer', 'launch_prompt', {
       page: 'home',
       option_value: normalizeTrackingAgentId(selectedAgentId),
@@ -560,12 +559,7 @@ export function HomeView() {
             permissionMode: effectivePermissionMode,
             aspectRatio,
             mentions: activeMentions,
-            onAccepted: () => {
-              setPrompt('');
-              draftTracking.reset(scope);
-              setMentions([]);
-              clearStagedFiles();
-            },
+            onAccepted,
           },
         },
       });
@@ -602,10 +596,7 @@ export function HomeView() {
         permissionMode: effectivePermissionMode,
         mentions: activeMentions,
       });
-      setPrompt('');
-      draftTracking.reset(scope);
-      setMentions([]);
-      clearStagedFiles();
+      onAccepted();
       const cid =
         useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
       void navigate(buildWorkspacePath(created.id, 'canvas', cid));

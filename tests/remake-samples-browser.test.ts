@@ -285,7 +285,7 @@ test('Home saves only edits made during the current account lookup, including an
     return request.continue();
   });
   const value = () => page.$eval(home, el => (el as HTMLTextAreaElement).value);
-  async function open(identity: typeof guest, expected: string, edit?: string) {
+  async function open(identity: typeof guest, expected: string, edit?: string, refocus = false) {
     account = identity;
     gate = Promise.withResolvers<void>();
     await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -298,12 +298,26 @@ test('Home saves only edits made during the current account lookup, including an
       if (edit) await page.keyboard.sendCharacter(edit);
       assert.equal(await value(), edit);
     }
+    if (refocus) {
+      const otherTab = await page.browserContext().newPage();
+      await otherTab.bringToFront();
+      await context.waitFor(async () => assert.equal(await page.evaluate(() => document.hidden), true));
+      await page.bringToFront();
+      await page.waitForSelector(home + '[data-draft-ready="true"]');
+      assert.equal(await value(), expected);
+      await otherTab.close();
+    }
     gate.resolve();
     await page.waitForSelector(home + '[data-draft-ready="true"]');
     assert.equal(await value(), expected);
   }
   await open(guest, 'local', 'local');
   await open(guest, 'local');
+  await open(guest, 'replacement', 'replacement', true);
+  await open(guest, 'replacement');
+  await open(guest, '', '', true);
+  await open(guest, '');
+  await open(guest, 'local', 'local');
   await open(first, 'original', 'original');
   await open(first, 'original');
   await open(second, 'second', 'second');
@@ -315,6 +329,67 @@ test('Home saves only edits made during the current account lookup, including an
   await open(guest, 'local');
   assert.deepEqual(submissions, []);
 });
+
+for (const scenario of ['accepted', 'edited', 'failed']) {
+  test('early CLI project creation ' + scenario + ' after Home draft resolution', { timeout: 30000 }, async context => {
+    const studio = await openStudio(context);
+    if (!studio) return;
+    const { page, url } = studio;
+    page.setDefaultTimeout(8000);
+    const home = '[data-testid="home-composer-input"]';
+    const launch = '[data-testid="home-composer-launch"]';
+    const startup = Promise.withResolvers<void>();
+    const submitted = Promise.withResolvers<void>();
+    const creation = Promise.withResolvers<void>();
+    const submissions: string[] = [];
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      const { pathname, search } = new URL(request.url());
+      const json = (body: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(body) });
+      if (!request.url().startsWith(url + '/')) return request.abort();
+      if (pathname === '/api/account/status') {
+        if (!search) await startup.promise;
+        return json({ account: { signedIn: false } });
+      }
+      if (pathname === '/api/agents') {
+        return json({ agents: [{ id: 'codex', label: 'Codex', installed: true, models: ['quick'] }] });
+      }
+      if (pathname === '/api/settings') return json({ settings: { defaultAgent: { agentId: 'codex', modelId: 'quick' } } });
+      if (pathname.endsWith('/turn')) return request.respond(failedResponse);
+      if (pathname === '/api/projects' && request.method() === 'POST') {
+        submissions.push(JSON.parse(request.postData()!).initialPrompt);
+        submitted.resolve();
+        await creation.promise;
+        if (scenario === 'failed') return request.respond(failedResponse);
+      }
+      return request.continue();
+    });
+    const ready = async () => {
+      await page.waitForSelector(home + '[data-draft-ready="true"]');
+      return page.$eval(home, el => (el as HTMLTextAreaElement).value);
+    };
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(home + '[data-draft-ready="false"]');
+    await page.type(home, 'replacement');
+    await page.waitForSelector('[data-testid="home-agent-picker"][data-agent="codex"]');
+    await page.waitForSelector(launch + ':enabled');
+    await page.click(launch);
+    await submitted.promise;
+    startup.resolve();
+    assert.equal(await ready(), 'replacement');
+    if (scenario === 'edited') await page.locator(home).fill('newer');
+    creation.resolve();
+    if (scenario === 'failed') {
+      await page.waitForSelector(launch + ':enabled');
+      assert.equal(await ready(), 'replacement');
+    } else {
+      await page.waitForFunction(() => location.pathname.includes('/canvas/'));
+    }
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    assert.equal(await ready(), scenario === 'accepted' ? '' : scenario === 'edited' ? 'newer' : 'replacement');
+    assert.deepEqual(submissions, ['replacement']);
+  });
+}
 
 for (const starter of [false, true]) {
   test('home retains ' + (starter ? 'edited examples' : 'typed prompts') + ' when storage is full', async context => {

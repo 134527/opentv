@@ -16,6 +16,7 @@ import {
 import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
 import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
+import type { StartupHomePrompt } from '../components/home/homePrompt';
 import { agentDraftScope } from './draftScope';
 import { createUiPreferencesSync } from './uiPreferencesSync';
 import { createStore, useStore, type StoreApi } from 'zustand';
@@ -751,7 +752,7 @@ export interface AppState extends ConfirmationState {
   restoreCanvasDraft: (key: DraftKey, draft: CanvasDraft, expected: CanvasDocument, confirmGroupConflict?: () => boolean) => boolean;
   uiEvents: EventTarget;
   preferences: Preferences;
-  startupHomePrompt: { value?: string; save?: (account: AccountStatus) => void };
+  startupHomePrompt: StartupHomePrompt;
   theme: ThemeMode;
   locale: Locale;
   languagePreference: LanguagePreference;
@@ -1805,10 +1806,8 @@ function createAppStore(
       const accountReady = Promise.all([local, account]).then(([settingsR, [accountR]]) => {
         if (accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest) {
           const { accountStatus, billing } = accountR.value.data;
-          // Only the original, still-current lookup can assign an early edit an owner.
-          if (!get().bootstrapped && !get().accountStatus) {
-            get().startupHomePrompt.save?.(accountStatus);
-          }
+          // Only the initial lookup can assign an unscoped edit to a signed-in owner.
+          if (!get().accountStatus && (!get().bootstrapped || !accountStatus.signedIn)) get().startupHomePrompt.save?.(accountStatus);
           set(billingAtStart === billingVersion ? { accountStatus, billing } : { accountStatus });
         }
         if (mountedBuild || host) return;
@@ -3642,10 +3641,13 @@ function createAppStore(
       return null;
     }
     const { accountStatus, billing } = result.data;
+    // A normal focus refresh can win the startup race or retry a failed lookup.
+    if (!get().accountStatus && !opts?.fromOtherTab && !accountStatus.signedIn) get().startupHomePrompt.save?.(accountStatus);
     const changed = accountAccessChanged(get().accountStatus, accountStatus);
     if (opts?.fromOtherTab && (!accountStatus.loginPending || get().accountStatus?.loginId !== accountStatus.loginId)) stopLoginPoll?.();
     set(state => ({
       ...accountUpdate(state, accountStatus),
+      ...(!state.accountStatus ? { startupHomePrompt: {} } : {}),
       ...(opts?.fromOtherTab && !accountStatus.loginPending ? loginOutcome(accountStatus) : {}),
       billing: summary === billingVersion ? billing : state.billing,
     }));
