@@ -1,5 +1,6 @@
 import { inLibrary, mkdir, rmdir, rm, writeFile, mkdtemp, readdir, readFile, stat } from '../projects/project-files.ts';
 import { checkSessionProvider, NATIVE_AGENT_ID, SessionProviderMismatchError, textProviderId } from './session-provider.ts';
+import { guardServiceSwitch } from './service-switch.ts';
 import { DirectorFunding, onCloudShortfall, prepareFirstTurn } from './director-funding.ts';
 import { isExcerptTextFile, isCodexLocalImageFile, sliceUtf8Bytes } from './attachment-excerpts.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -1568,7 +1569,7 @@ export class AgentRuntime {
     sessionId: string,
     patch: UpdateAgentSessionPatch,
   ): Promise<AgentSession | null> {
-    if (!patch.modelId && !patch.agentId) return this.applySessionPatch(projectId, sessionId, patch);
+    if (!patch.modelId && !patch.agentId && patch.confirmServiceSwitch === undefined) return this.applySessionPatch(projectId, sessionId, patch);
     const key = runKey(projectId, sessionId);
     if (this.funding.cancel(key)) await this.starting.get(key);
     if (this.selecting.has(key) || this.starting.has(key) || this.preparing.has(key)) throw new SessionProviderMismatchError();
@@ -1590,13 +1591,7 @@ export class AgentRuntime {
     const agentId = typeof patch.agentId === 'string' ? patch.agentId.trim() : '';
     const nextAgent = agentId ? resolveAgentIdAlias(agentId) : session.agentId;
     const nextModel = modelId || session.modelId;
-    if (session.textOnly && (nextAgent !== NATIVE_AGENT_ID || nextModel !== session.modelId)) {
-      throw new SessionProviderMismatchError();
-    }
-    if (session.textTarget && nextAgent === NATIVE_AGENT_ID && (modelId || agentId)) {
-      const provider = textProviderId(nextModel);
-      if (provider && provider !== session.textTarget.providerId) throw new SessionProviderMismatchError();
-    }
+    await guardServiceSwitch(this.providers, session, patch, nextAgent, nextModel, Boolean(modelId || agentId));
     if (patch.localDraft !== undefined) {
       const draft = patch.localDraft;
       session.localDraft = draft && typeof draft.content === 'string'
