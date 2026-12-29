@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { imageLedger } from '../server/workflows/image-batches.ts';
 import { test } from 'node:test';
+import { mediaRetryCopy } from '../web/src/i18n/media-retry.ts';
 import { setup } from './fixtures/media-retry.ts';
 
 for (const kind of ['video', 'image'] as const) {
@@ -242,4 +243,10 @@ test('disabled server has no retry endpoint or capability flag', async t => {
   assert.equal((await app.request(url + '/media-retry')).status, 404);
   assert.equal((await app.request(url + '/run-media', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 404);
   assert.deepEqual(keys(), []);
+});
+
+test('a failed preview makes no claim about whether the original order was submitted', () => {
+  for (const copy of Object.values(mediaRetryCopy)) {
+    assert.doesNotMatch(copy.previewError, /未提交|nothing was submitted|送信していません|제출하지 않았습니다/i);
+  }
 });

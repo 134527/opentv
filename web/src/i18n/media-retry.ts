@@ -1,6 +1,6 @@
 export const mediaRetryCopy = {
   'zh-CN': {
-    previewError: '无法确认是否已扣费。本次未提交，请刷新状态。',
+    previewError: '无法确认是否已扣费。请刷新状态。',
     unknown: '若使用 OpenDesign 账号，请到控制台原工作区的「用量」核对。若自带 API 密钥，请向原服务商核对。',
     console: '打开账号设置 → 管理套餐与积分',
     usage: '用原账号进入 OpenDesign 控制台 → 原工作区 → 用量，按生成时间和模型核对扣费。',
@@ -22,7 +22,7 @@ export const mediaRetryCopy = {
     hint: '请在节点上核对已完成的结果和费用后再生成。',
   },
   'en-US': {
-    previewError: 'Charge unconfirmed. Nothing was submitted. Refresh the status.',
+    previewError: 'Charge unconfirmed. Refresh the status.',
     unknown: 'For an OpenDesign account, check Usage in the original console workspace. For your own API key, check with the original provider.',
     console: 'Open account settings → Manage billing',
     usage: 'Sign in to the OpenDesign console with the original account. Open Usage in the original workspace and match charges by time and model.',
@@ -44,7 +44,7 @@ export const mediaRetryCopy = {
     hint: 'Check completed items and costs on the node before generating again.',
   },
   'ja-JP': {
-    previewError: '課金状況が不明です。送信していません。状態を更新してください。',
+    previewError: '課金状況が不明です。状態を更新してください。',
     unknown: 'OpenDesign アカウントの場合はコンソールで元のワークスペースの「Usage」を確認してください。ご自身の API キーの場合は元のプロバイダーにお問い合わせください。',
     console: 'アカウント設定を開く → Manage billing',
     usage: '元のアカウントで OpenDesign コンソールを開き、元のワークスペースの「Usage」で生成日時とモデルを照合して請求額を確認してください。',
@@ -66,7 +66,7 @@ export const mediaRetryCopy = {
     hint: '再生成する前にノードで完了済みの結果と料金を確認してください。',
   },
   'ko-KR': {
-    previewError: '청구 여부가 불확실합니다. 제출하지 않았습니다. 상태를 새로고침하세요.',
+    previewError: '청구 여부가 불확실합니다. 상태를 새로고침하세요.',
     unknown: 'OpenDesign 계정은 콘솔의 기존 워크스페이스에서 Usage를 확인하세요. 개인 API 키를 사용했다면 기존 제공업체에 문의하세요.',
     console: '계정 설정 열기 → Manage billing',
     usage: '기존 계정으로 OpenDesign 콘솔에 로그인하고 기존 워크스페이스의 Usage에서 생성 시간과 모델로 청구 내역을 확인하세요.',
