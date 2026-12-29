@@ -31,7 +31,8 @@ export function useHomePrompt(preferences: Preferences, scope: string, key?: str
     return () => {
       // A later edit can have the same text. A different tab can also change storage.
       if (editVersion.current !== version || draft.read() !== prompt) return false;
-      setPrompt('');
+      // An untouched startup prompt is only a placeholder. An explicit clear has value ''.
+      if (!startup || startup.value !== undefined) setPrompt('');
       return true;
     };
   }

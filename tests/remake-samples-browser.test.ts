@@ -330,8 +330,8 @@ test('Home saves only edits made during the current account lookup, including an
   assert.deepEqual(submissions, []);
 });
 
-for (const scenario of ['accepted', 'edited', 'failed']) {
-  test('early CLI project creation ' + scenario + ' after Home draft resolution', { timeout: 30000 }, async context => {
+for (const scenario of ['accepted', 'edited', 'failed', 'attachment signed out', 'attachment signed in']) {
+  test('early CLI project creation with pending Home draft lookup, ' + scenario, { timeout: 30000 }, async context => {
     const studio = await openStudio(context);
     if (!studio) return;
     const { page, url } = studio;
@@ -342,14 +342,18 @@ for (const scenario of ['accepted', 'edited', 'failed']) {
     const submitted = Promise.withResolvers<void>();
     const creation = Promise.withResolvers<void>();
     const submissions: string[] = [];
+    const attachment = scenario.startsWith('attachment');
+    const account = scenario === 'attachment signed in'
+      ? { signedIn: true, userId: 'A', workspaceId: 'one' } : { signedIn: false };
+    let delayAccount = !attachment;
     await page.setRequestInterception(true);
     page.on('request', async request => {
       const { pathname, search } = new URL(request.url());
       const json = (body: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(body) });
       if (!request.url().startsWith(url + '/')) return request.abort();
       if (pathname === '/api/account/status') {
-        if (!search) await startup.promise;
-        return json({ account: { signedIn: false } });
+        if (!search && delayAccount) await startup.promise;
+        return json({ account });
       }
       if (pathname === '/api/agents') {
         return json({ agents: [{ id: 'codex', label: 'Codex', installed: true, models: ['quick'] }] });
@@ -368,13 +372,41 @@ for (const scenario of ['accepted', 'edited', 'failed']) {
       await page.waitForSelector(home + '[data-draft-ready="true"]');
       return page.$eval(home, el => (el as HTMLTextAreaElement).value);
     };
+    if (attachment) {
+      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      await ready();
+      await page.type(home, 'unseen draft');
+      delayAccount = true;
+    }
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(home + '[data-draft-ready="false"]');
-    await page.type(home, 'replacement');
+    if (attachment) {
+      await page.$eval('[data-testid="home-attach-files-input"]', el => {
+        const files = new DataTransfer();
+        files.items.add(new File(['A story'], 'story.txt', { type: 'text/plain' }));
+        (el as HTMLInputElement).files = files.files;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    } else {
+      await page.type(home, 'replacement');
+    }
     await page.waitForSelector('[data-testid="home-agent-picker"][data-agent="codex"]');
     await page.waitForSelector(launch + ':enabled');
     await page.click(launch);
     await submitted.promise;
+    if (attachment) {
+      creation.resolve();
+      await page.waitForFunction(() => location.pathname.includes('/canvas/'));
+      await page.goBack();
+      await page.waitForSelector(home + '[data-draft-ready="false"]');
+      startup.resolve();
+      const restored = await ready();
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      assert.equal(submissions.length, 1);
+      assert.equal(await ready(), 'unseen draft');
+      assert.equal(restored, 'unseen draft');
+      return;
+    }
     startup.resolve();
     assert.equal(await ready(), 'replacement');
     if (scenario === 'edited') await page.locator(home).fill('newer');
