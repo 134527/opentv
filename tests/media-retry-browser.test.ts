@@ -59,6 +59,11 @@ for (const enabled of [true, false]) {
             assert.equal(await page.$('[data-testid="media-account-settings"]'), null);
             const fallback = await page.$eval('[data-testid="media-retry"]', el => el.textContent!);
             assert.match(fallback, /OpenDesign.*API/);
+            if (screenshots) {
+              await mkdir(screenshots, { recursive: true });
+              await page.waitForNetworkIdle();
+              await page.screenshot({ path: path.join(screenshots, locale + '-unknown.png') });
+            }
             previewUnavailable = false;
             await page.click('.otv-media-retry-actions button');
           }

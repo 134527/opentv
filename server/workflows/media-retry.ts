@@ -1,8 +1,8 @@
-import { getOpenDesignBearer, videoAccountHash, type GetAccountStatusOptions } from '../providers/opendesign.ts';
+import { getAccountStatus, getOpenDesignBearer, videoAccountHash, type GetAccountStatusOptions } from '../providers/opendesign.ts';
 import { digest } from './media-guard.ts';
 import { MediaNodeBusyError } from '../providers/errors.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
-import type { MediaChoice, MediaRetry } from '../../shared/media-retry.ts';
+import type { MediaChoice, MediaRetry, MediaRetryPreview } from '../../shared/media-retry.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, ProjectMetadata, VideoOrder } from '../../shared/types.ts';
 import { VIDEO_REPLAY_WINDOW_MS } from '../../shared/video-order-inputs.ts';
 import type { ProjectAccess } from '../projects/source-access.ts';
@@ -11,8 +11,8 @@ import { chargedImage, imageLedger, reconcile, unresolved } from './image-batche
 import { captureRunInputs, fingerprint } from './run-review.ts';
 import { deliveryOrder } from './video-orders.ts';
 
-export async function mediaOwner(options?: GetAccountStatusOptions) {
-  const auth = await getOpenDesignBearer(options);
+export async function mediaOwner(options?: GetAccountStatusOptions, expectedScope?: string) {
+  const auth = await getOpenDesignBearer(options, expectedScope);
   if (auth && (auth.userId || auth.email)) return { accountHash: videoAccountHash(auth), workspaceId: auth.workspaceId };
 }
 
@@ -118,10 +118,43 @@ export function requireClearMedia(project: ProjectMetadata, canvasId: string, no
 
 export type ReadMediaOwner = () => Promise<Owner | undefined>;
 
+// Keep receipt authorization out of verifyMediaChoice. A single pending video
+// has a read-only preview even when the retry workflow has no choices for it.
+export async function mediaRetryPreview(store: ProjectStore, projectId: string, canvasId: string, nodeId: string,
+  options: () => Promise<GetAccountStatusOptions>, access: ProjectAccess): Promise<MediaRetryPreview> {
+  if (!store.mediaBatches) return { retry: null };
+  const project = await store.getProject(projectId);
+  let verified: MediaRetryPreview['verified'];
+  const owner = async () => {
+    const scope = await options();
+    const { accountScope } = await getAccountStatus(false, scope);
+    if (!accountScope) return;
+    const current = await mediaOwner(scope, accountScope);
+    if (current) verified = { accountScope, workspaceId: current.workspaceId };
+    return current;
+  };
+  const result = await retryForProject(store, project, canvasId, nodeId, owner, access);
+  if (result) {
+    const retry = result.view;
+    return retry.state === 'check' ? { retry } : { retry, verified };
+  }
+  const order = deliveryOrder(project, canvasId, nodeId, true);
+  if (order?.status === 'pending' && !order.compatible && (!order.batch || order.batch.total === 1) &&
+      sameOwner(order, await owner()) && verified) {
+    return { retry: null, verified: { ...verified, orderId: order.id, taskId: order.taskId } };
+  }
+  return { retry: null };
+}
+
 export async function mediaRetry(store: ProjectStore, projectId: string, canvasId: string, nodeId: string,
   owner: ReadMediaOwner, access?: ProjectAccess, automatic = false) {
   if (!store.mediaBatches) return;
-  const project = await store.getProject(projectId);
+  return retryForProject(store, await store.getProject(projectId), canvasId, nodeId, owner, access, automatic);
+}
+
+async function retryForProject(store: ProjectStore, project: ProjectMetadata, canvasId: string, nodeId: string,
+  owner: ReadMediaOwner, access?: ProjectAccess, automatic = false) {
+  const projectId = project.id;
   const canvas = await store.getCanvas(projectId, canvasId);
   const node = canvas.nodes.find(n => n.id === nodeId);
   if (!node) throw new NodeValidationError('Check the latest node.');

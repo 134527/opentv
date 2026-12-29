@@ -7,11 +7,11 @@ import { NodeValidationError } from '../../shared/node-validation.ts';
 export function registerMediaRetry(api: Hono, store: ProjectStore, providers: ProviderService,
   canReadProject: (c: Context, id: string) => boolean) {
   api.get('/projects/:id/canvases/:cid/nodes/:nid/media-retry', async c => {
-    const { mediaRetry, mediaOwner } = await import('./media-batches.ts');
+    const { mediaRetryPreview } = await import('./media-batches.ts');
     const { id, cid, nid } = c.req.param();
-    const result = await mediaRetry(store, id, cid, nid,
-      async () => mediaOwner(await providers.getOpenDesignScopeOptions()), source => canReadProject(c, source));
-    return c.json({ retry: result?.view ?? null }, 200, { 'Cache-Control': 'no-store' });
+    const preview = await mediaRetryPreview(store, id, cid, nid,
+      () => providers.getOpenDesignScopeOptions(), source => canReadProject(c, source));
+    return c.json(preview, 200, { 'Cache-Control': 'no-store' });
   });
 }
 

@@ -7,6 +7,12 @@ export interface MediaRetry {
   remaining: number;
 }
 
+export interface MediaRetryPreview {
+  retry: MediaRetry | null;
+  /** Display only. A single pending receipt never authorizes a retry. */
+  verified?: { accountScope: string; workspaceId?: string; orderId?: string; taskId?: string };
+}
+
 export interface MediaChoice {
   version: string;
   action: 'fill' | 'all' | 'recover';

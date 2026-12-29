@@ -1,7 +1,7 @@
 export const mediaRetryCopy = {
   'zh-CN': {
     previewError: '无法确认是否已扣费。请刷新状态。',
-    unknown: '若使用 OpenDesign 账号，请到控制台原工作区的「用量」核对。若自带 API 密钥，请向原服务商核对。',
+    unknown: '若使用 OpenDesign 账号，请用原账号登录控制台，在原工作区的「用量」核对。若自带 API 密钥，请向原服务商核对。',
     console: '打开账号设置 → 管理套餐与积分',
     usage: '用原账号进入 OpenDesign 控制台 → 原工作区 → 用量，按生成时间和模型核对扣费。',
     byok: '自带 API 密钥的订单请向原服务商核对。OpenTV 无法查看其账单。',
@@ -23,7 +23,7 @@ export const mediaRetryCopy = {
   },
   'en-US': {
     previewError: 'Charge unconfirmed. Refresh the status.',
-    unknown: 'For an OpenDesign account, check Usage in the original console workspace. For your own API key, check with the original provider.',
+    unknown: 'For OpenDesign, sign in with the original account and check Usage in the original workspace. For your own API key, check with the original provider.',
     console: 'Open account settings → Manage billing',
     usage: 'Sign in to the OpenDesign console with the original account. Open Usage in the original workspace and match charges by time and model.',
     byok: 'For your own API key, check with the original provider. OpenTV cannot access its bills.',
@@ -45,9 +45,9 @@ export const mediaRetryCopy = {
   },
   'ja-JP': {
     previewError: '課金状況が不明です。状態を更新してください。',
-    unknown: 'OpenDesign アカウントの場合はコンソールで元のワークスペースの「Usage」を確認してください。ご自身の API キーの場合は元のプロバイダーにお問い合わせください。',
+    unknown: 'OpenDesign の場合は元のアカウントでコンソールにログインし、元のワークスペースの「使用量」を確認してください。ご自身の API キーの場合は元のプロバイダーにお問い合わせください。',
     console: 'アカウント設定を開く → Manage billing',
-    usage: '元のアカウントで OpenDesign コンソールを開き、元のワークスペースの「Usage」で生成日時とモデルを照合して請求額を確認してください。',
+    usage: '元のアカウントで OpenDesign コンソールを開き、元のワークスペースの「使用量」で生成日時とモデルを照合して請求額を確認してください。',
     byok: 'ご自身の API キーを使った場合は元のプロバイダーにお問い合わせください。OpenTV では請求を確認できません。',
     task: 'タスク ID', copy: 'ID をコピー', copied: 'コピーしました', manual: 'ID を選択して手動でコピーしてください',
     unconfirmed: '結果は未確認です。先に注文を確認してください。',
@@ -67,9 +67,9 @@ export const mediaRetryCopy = {
   },
   'ko-KR': {
     previewError: '청구 여부가 불확실합니다. 상태를 새로고침하세요.',
-    unknown: 'OpenDesign 계정은 콘솔의 기존 워크스페이스에서 Usage를 확인하세요. 개인 API 키를 사용했다면 기존 제공업체에 문의하세요.',
+    unknown: 'OpenDesign은 기존 계정으로 콘솔에 로그인하고 기존 워크스페이스에서 사용량을 확인하세요. 개인 API 키를 사용했다면 기존 제공업체에 문의하세요.',
     console: '계정 설정 열기 → Manage billing',
-    usage: '기존 계정으로 OpenDesign 콘솔에 로그인하고 기존 워크스페이스의 Usage에서 생성 시간과 모델로 청구 내역을 확인하세요.',
+    usage: '기존 계정으로 OpenDesign 콘솔에 로그인하고 기존 워크스페이스의 사용량에서 생성 시간과 모델로 청구 내역을 확인하세요.',
     byok: '개인 API 키를 사용했다면 기존 제공업체에 문의하세요. OpenTV에서는 해당 청구 내역을 볼 수 없습니다.',
     task: '작업 ID', copy: 'ID 복사', copied: '복사됨', manual: 'ID를 선택해 직접 복사하세요',
     unconfirmed: '결과가 확인되지 않았습니다. 먼저 주문을 확인하세요.',
