@@ -121,7 +121,8 @@ export function compatibleVideoProtocol(providerId: string, baseUrl: string, mod
 
 export function isArkMediaModel(type: string, model: string): boolean {
   return (type === 'video' && /^(?:doubao|dreamina)-seedance-/i.test(model)) ||
-    (type === 'image' && /^doubao-seedream-/i.test(model));
+    (type === 'image' && /^doubao-seedream-/i.test(model)) ||
+    (type === 'audio' && /^(?:doubao-seed-tts-2\.0|seed-tts-2\.0|qwen-audio-[\d.]+-tts-(?:flash|plus))$/i.test(model));
 }
 
 export function missingArkKey(

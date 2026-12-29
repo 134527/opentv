@@ -743,7 +743,7 @@ export class ProviderService {
   }
 
   private async loadInternalProviders(allowPartial = false): Promise<ProviderConfig[]> {
-    loadLocalEnvOnce();
+    const env = loadLocalEnvOnce();
     let cfg = await this.readConfigFile();
     if (this.secrets && Array.isArray(cfg.providers) && cfg.providers.some(p => p?.apiKey)) {
       // Re-read inside the normal write queue so migration cannot restore a deleted key.
@@ -761,6 +761,12 @@ export class ProviderService {
     if (!stored.length) return defaults;
 
     const opened = await Promise.all(stored.map(p => openProvider(p, this.secrets, allowPartial)));
+    const dashscopeKey = env.DASHSCOPE_API_KEY?.trim();
+    for (const p of opened) {
+      if (p?.id === 'qwen-ai' && !p.apiKey?.trim() && dashscopeKey) {
+        p.apiKey = dashscopeKey;
+      }
+    }
     const byId = new Map(opened.filter(p => typeof p?.id === 'string').map(p => [p.id, p]));
     for (const def of defaults) {
       const existing = byId.get(def.id);
@@ -1514,8 +1520,10 @@ export class ProviderService {
       if (!request.model && channel?.kind === 'openai-compatible' && audioMode === 'text-to-sfx') {
         request = { ...request, model: compatibleSfxDefault(models, channel) };
       }
-      const knownArk = ark.length === 1 && isArkMediaModel(type, request.model) &&
-        models.some(entry => entry.providerId === ark[0].id && entry.modality === type && entry.id === request.model);
+      const knownArk = (ark.length === 1 && isArkMediaModel(type, request.model) &&
+        models.some(entry => entry.providerId === ark[0].id && entry.modality === type && entry.id === request.model)) ||
+        (type === 'audio' && /^qwen-audio-[\d.]+-tts-(?:flash|plus)$/i.test(request.model) &&
+          models.some(entry => entry.providerId === 'qwen-ai' && entry.modality === 'audio' && entry.id === request.model));
       const eligible = type === 'video' ? channels.filter(p => p.kind !== 'openai-compatible' || p.apiKey?.trim()) : channels;
       const incomplete = eligible.length > 1 && !knownArk && eligible.some(p => failed.has(p.id));
       const match = matchMedia(models, type, request, incomplete, useAccount(request) ? account : []);

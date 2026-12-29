@@ -491,7 +491,9 @@ function resolveModel(
       (!claim?.protocol || claim.protocol === 'openai-speech' || claim.protocol === 'speech') &&
       (!claim?.audioTask || claim.audioTask === 'speech') &&
       (!claim?.supportedModes?.length || claim.supportedModes.some(mode => audioTask(mode) === 'speech'));
-    if (!ark && !incompatible && (voices || speech) && declared.supportsAudioOutput !== false &&
+    // Ark Agent Plan exposes doubao-seed-tts-2.0 through its dedicated speech endpoint.
+    const arkPlanSpeech = ark && /^(?:doubao-seed-tts-2\.0|seed-tts-2\.0)$/i.test(id) && speech;
+    if ((!ark || arkPlanSpeech) && !incompatible && (voices || speech) && declared.supportsAudioOutput !== false &&
         permitsSpeech(declared) && permitsSpeech(row)) {
       info.protocol = 'openai-speech';
       model.supportedModes = ['text-to-speech'];

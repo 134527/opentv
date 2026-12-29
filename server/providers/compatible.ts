@@ -29,6 +29,7 @@ import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition }
 import { toAtlasMediaInput } from './atlascloud.ts';
 import { sendCompatibleMusic } from './compatible-music.ts';
 import { sendCompatibleSfx } from './compatible-sfx.ts';
+import { MissingProviderCredentialsError } from './errors.ts';
 import type { AudioGenerationRequest, ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
 
 function cleanBaseUrl(baseUrl: string): string {
@@ -759,6 +760,113 @@ export function generateCompatibleSfx(baseUrl: string, apiKey: string | undefine
   return sendCompatibleSfx(compatibleFetch, cleanBaseUrl(baseUrl), apiKey, model, req);
 }
 
+const ARK_PLAN_TTS_ENDPOINT = 'https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional';
+const ARK_PLAN_TTS_RESOURCE_ID = 'seed-tts-2.0';
+const ARK_PLAN_TTS_FINISHED = 20000000;
+
+function isArkPlanSpeech(model: ModelDescriptor): boolean {
+  return /^(?:doubao-seed-tts-2\.0|seed-tts-2\.0)$/i.test(model.id);
+}
+
+function isQwenSpeech(model: ModelDescriptor): boolean {
+  return /^qwen-audio-[\d.]+-tts-(?:flash|plus)$/i.test(model.id);
+}
+
+// Ark Agent Plan TTS streams NDJSON frames containing base64 audio chunks
+// instead of returning a single binary /audio/speech response.
+async function sendArkPlanSpeech(opts: {
+  apiKey?: string;
+  input: string;
+  voice?: string;
+  signal: AbortSignal;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  const apiKey = opts.apiKey?.trim();
+  if (!apiKey) throw new MissingProviderCredentialsError('Ark API key is missing.');
+  const res = await compatibleFetch(ARK_PLAN_TTS_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'User-Agent': 'OpenTV/1.0',
+      'X-Api-Key': apiKey,
+      'X-Api-Resource-Id': ARK_PLAN_TTS_RESOURCE_ID,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      req_params: {
+        text: opts.input,
+        speaker: opts.voice,
+        audio_params: { format: 'mp3', sample_rate: 24000 },
+      },
+    }),
+    redirect: 'error',
+    signal: opts.signal,
+  });
+  const text = await res.text();
+  if (res.status !== 200) throw new Error(`Ark TTS failed (HTTP ${res.status}).`);
+  const chunks: string[] = [];
+  let finished = false;
+  let failure = '';
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let frame: { code?: number; message?: string; data?: string };
+    try {
+      frame = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (frame.code === ARK_PLAN_TTS_FINISHED) {
+      finished = true;
+      failure = frame.message || '';
+      continue;
+    }
+    if (frame.code !== undefined && frame.code !== 0) {
+      throw new Error(frame.message || `Ark TTS failed (code ${frame.code}).`);
+    }
+    if (typeof frame.data === 'string' && frame.data) chunks.push(frame.data);
+  }
+  if (!finished || !chunks.length) throw new Error(failure || 'Ark TTS did not return audio.');
+  const audio = new Response(Buffer.from(chunks.join(''), 'base64'), {
+    status: 200,
+    headers: { 'content-type': 'audio/mpeg' },
+  });
+  return readSpeechResponse(audio, 'mp3', opts.signal);
+}
+
+async function sendQwenSpeech(opts: {
+  baseUrl: string;
+  apiKey?: string;
+  model: ModelDescriptor;
+  input: string;
+  voice?: string;
+  format: string;
+  signal: AbortSignal;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  const apiKey = opts.apiKey?.trim();
+  if (!apiKey) throw new MissingProviderCredentialsError('Qwen AI API key is missing.');
+  const res = await compatibleFetch(`${opts.baseUrl}/services/audio/tts/SpeechSynthesizer`, {
+    method: 'POST',
+    headers: compatHeaders(apiKey, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      model: opts.model.id,
+      input: { text: opts.input, voice: opts.voice, format: opts.format, sample_rate: 24000 },
+    }),
+    redirect: 'error',
+    signal: opts.signal,
+  });
+  const payload = await res.json().catch(() => null);
+  const url = payload?.output?.audio?.url;
+  if (res.status !== 200 || !url) {
+    throw new Error(payload?.message || `Qwen TTS failed (HTTP ${res.status}).`);
+  }
+  const audioRes = await compatibleFetch(url, { signal: opts.signal, redirect: 'follow' });
+  if (audioRes.status !== 200) throw new Error(`Qwen TTS audio download failed (HTTP ${audioRes.status}).`);
+  const mimeType = audioRes.headers.get('content-type')?.split(';')[0].trim() || 'audio/mpeg';
+  const audio = new Response(Buffer.from(await audioRes.arrayBuffer()), {
+    status: 200,
+    headers: { 'content-type': mimeType },
+  });
+  return readSpeechResponse(audio, opts.format, opts.signal);
+}
+
 export async function generateCompatibleSpeech(opts: {
   baseUrl: string;
   apiKey?: string;
@@ -771,7 +879,8 @@ export async function generateCompatibleSpeech(opts: {
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const { model } = opts;
-  if (isArkProvider(model.providerId, baseUrl)) {
+  const arkSpeech = isArkProvider(model.providerId, baseUrl) && isArkPlanSpeech(model);
+  if (isArkProvider(model.providerId, baseUrl) && !arkSpeech) {
     throw new Error(`Provider "${model.providerId}" does not support compatible TTS for "${model.id}".`);
   }
   validateSpeechInput(model, opts.input);
@@ -783,6 +892,12 @@ export async function generateCompatibleSpeech(opts: {
   const timeout = AbortSignal.timeout(120_000);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   const format = opts.responseFormat?.trim() || 'mp3';
+  if (arkSpeech) {
+    return sendArkPlanSpeech({ apiKey: opts.apiKey, input: opts.input, voice, signal });
+  }
+  if (isQwenSpeech(model)) {
+    return sendQwenSpeech({ baseUrl, apiKey: opts.apiKey, model, input: opts.input, voice, format, signal });
+  }
   const res = await compatibleFetch(`${baseUrl}/audio/speech`, {
     method: 'POST',
     headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
