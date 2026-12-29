@@ -1,8 +1,21 @@
+import { agentDraftScope, homeDraftKey } from '../../store/draftScope';
+import type { AppState } from '../../store/useAppStore';
 import type { Preferences } from '../../store/preferences';
 
 // Only shadow storage while a write is unavailable. A successful write lets
 // subsequent mounts pick up edits made in other tabs again.
 const pending = new WeakMap<Preferences, Map<string, string>>();
+
+// Keep unassigned edits separate from signed-out drafts until bootstrap confirms the owner.
+export function startupHomePrompt(preferences: Preferences, startup: AppState['startupHomePrompt']) {
+  return {
+    read: () => startup.value ?? '',
+    write(value: string) {
+      startup.value = value;
+      startup.save = account => homePrompt(preferences, agentDraftScope(account), homeDraftKey(account)).write(value);
+    },
+  };
+}
 
 export function homePrompt(preferences: Preferences, scope: string, key?: string) {
   return {

@@ -16,6 +16,7 @@ import {
 import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
 import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
+import { agentDraftScope } from './draftScope';
 import { createUiPreferencesSync } from './uiPreferencesSync';
 import { createStore, useStore, type StoreApi } from 'zustand';
 import { hasConnectionContent, markConnectionChanges, reconnectScriptShots } from './canvasRegeneration';
@@ -750,6 +751,7 @@ export interface AppState extends ConfirmationState {
   restoreCanvasDraft: (key: DraftKey, draft: CanvasDraft, expected: CanvasDocument, confirmGroupConflict?: () => boolean) => boolean;
   uiEvents: EventTarget;
   preferences: Preferences;
+  startupHomePrompt: { value?: string; save?: (account: AccountStatus) => void };
   theme: ThemeMode;
   locale: Locale;
   languagePreference: LanguagePreference;
@@ -1143,18 +1145,7 @@ export const planLabel = (state: AppState) =>
 
 export const ACCOUNT_CHANGE_KEY = 'opentv.accountChanged';
 
-// A re-authorization restores the same person's draft, but never resumes the send.
-export function agentDraftScope(account: AccountStatus | null) {
-  if (!account?.signedIn) return 'local';
-  return JSON.stringify([account.userId || account.email || account.accountScope, account.workspaceId]);
-}
-
-// The hosted shell stores these logical draft slots in one session-only record.
-export function homeDraftKey(account: AccountStatus | null) {
-  if (!account) return;
-  if (!account.signedIn) return 'homeDraft';
-  return account.userId || account.email ? 'homeDraft.' + agentDraftScope(account) : undefined;
-}
+export { agentDraftScope, homeDraftKey } from './draftScope';
 
 function productLocale(locale: string): Locale {
   return matchLanguage(locale) ?? 'en-US';
@@ -1498,6 +1489,7 @@ function createAppStore(
       canLogin: Boolean(next.auth?.login),
       canLogout: Boolean(next.auth?.logout),
       accountStatus: null,
+      startupHomePrompt: {},
       loginNotice: undefined,
       loginIncomplete: false,
       billing: { available: false },
@@ -1675,6 +1667,7 @@ function createAppStore(
   confirmCanvasLeave,
   // Standalone also accepts existing browser integration events on window.
   preferences,
+  startupHomePrompt: {},
   uiEvents: host ? new EventTarget() : window,
   theme: uiPrefsSync ? uiPrefsSync.initial.theme : readStoredTheme(preferences),
   locale: initialLanguage === 'system' ? systemLocale() : initialLanguage,
@@ -1812,6 +1805,10 @@ function createAppStore(
       const accountReady = Promise.all([local, account]).then(([settingsR, [accountR]]) => {
         if (accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest) {
           const { accountStatus, billing } = accountR.value.data;
+          // Only the original, still-current lookup can assign an early edit an owner.
+          if (!get().bootstrapped && !get().accountStatus) {
+            get().startupHomePrompt.save?.(accountStatus);
+          }
           set(billingAtStart === billingVersion ? { accountStatus, billing } : { accountStatus });
         }
         if (mountedBuild || host) return;
@@ -1847,7 +1844,7 @@ function createAppStore(
       ]);
 
       await Promise.allSettled([projectsPromise, accountReady]);
-      set({ bootstrapped: true });
+      set({ bootstrapped: true, startupHomePrompt: get().accountStatus ? {} : get().startupHomePrompt });
     })().finally(() => {
       if (bootstrapPromise === run) {
         bootstrapPromise = null;

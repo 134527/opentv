@@ -944,6 +944,37 @@ test('standalone distinguishes automatic, user and hidden catalog refreshes', as
   assert.deepEqual(modes, ['automatic', 'manual', 'background']);
 });
 
+test('a superseded startup lookup cannot assign a Home edit to either workspace', async t => {
+  const { store, apiUrl, vite } = await storeFixture(t);
+  const { startupHomePrompt } = await vite.ssrLoadModule('/src/components/home/homePrompt.ts');
+  const original = { ...signedIn, workspaceId: 'one' };
+  const current = { ...signedIn, workspaceId: 'two' };
+  const pending = Promise.withResolvers<void>();
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === apiUrl('/account/status')) {
+      await pending.promise;
+      return Response.json({ account: original });
+    }
+    if (url === apiUrl('/account/status?refresh=true')) return Response.json({ account: current });
+    return Response.json({ providers: [], projects: [], agents: [], tasks: [], templates: [], models: [] });
+  });
+  const state = store.useAppStore.getState;
+  const { preferences } = state();
+  preferences.set(store.homeDraftKey(signedOut), 'guest');
+  preferences.set(store.homeDraftKey(original), 'original');
+  preferences.set(store.homeDraftKey(current), 'current');
+  const complete = state().bootstrap();
+  await state().bootstrap('local');
+  startupHomePrompt(preferences, state().startupHomePrompt).write('unassigned');
+  await state().refreshAccount(true, { skipModels: true, fromOtherTab: true });
+  pending.resolve();
+  await complete;
+  assert.equal(state().accountStatus.workspaceId, 'two');
+  assert.equal(preferences.get(store.homeDraftKey(original)), 'original');
+  assert.equal(preferences.get(store.homeDraftKey(current)), 'current');
+  assert.equal(preferences.get(store.homeDraftKey(signedOut)), 'guest');
+});
+
 test('late account bootstrap cannot restore telemetry after a local opt-out', async t => {
   const { vite, store, apiUrl } = await storeFixture(t);
   const tracking = await vite.ssrLoadModule('/src/tracking/tracert.ts');

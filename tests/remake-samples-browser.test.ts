@@ -261,6 +261,61 @@ async function checkFailure(page: import('puppeteer-core').Page, summary: string
   }
 }
 
+test('Home saves only edits made during the current account lookup, including an early clear', async context => {
+  const studio = await openStudio(context);
+  if (!studio) return;
+  const { page, url } = studio;
+  const home = '[data-testid="home-composer-input"]';
+  const guest = { signedIn: false };
+  const first = { signedIn: true, userId: 'A', workspaceId: 'one' };
+  const second = { ...first, workspaceId: 'two' };
+  const other = { ...first, userId: 'B' };
+  let account = guest;
+  let gate = Promise.withResolvers<void>();
+  const submissions: string[] = [];
+  await page.setRequestInterception(true);
+  page.on('request', async request => {
+    const { pathname, search } = new URL(request.url());
+    if (pathname === '/api/account/status') {
+      const body = JSON.stringify({ account });
+      if (!search) await gate.promise;
+      return request.respond({ contentType: 'application/json', body });
+    }
+    if (request.method() === 'POST' && pathname.startsWith('/api/projects')) submissions.push(pathname);
+    return request.continue();
+  });
+  const value = () => page.$eval(home, el => (el as HTMLTextAreaElement).value);
+  async function open(identity: typeof guest, expected: string, edit?: string) {
+    account = identity;
+    gate = Promise.withResolvers<void>();
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(home + '[data-draft-ready="false"]');
+    assert.equal(await value(), '');
+    if (edit !== undefined) {
+      await page.type(home, 'initial');
+      await page.$eval(home, el => (el as HTMLTextAreaElement).select());
+      await page.keyboard.press('Backspace');
+      if (edit) await page.keyboard.sendCharacter(edit);
+      assert.equal(await value(), edit);
+    }
+    gate.resolve();
+    await page.waitForSelector(home + '[data-draft-ready="true"]');
+    assert.equal(await value(), expected);
+  }
+  await open(guest, 'local', 'local');
+  await open(guest, 'local');
+  await open(first, 'original', 'original');
+  await open(first, 'original');
+  await open(second, 'second', 'second');
+  await open(other, 'other', 'other');
+  await open(first, '', '');
+  await open(first, '');
+  await open(second, 'second');
+  await open(other, 'other');
+  await open(guest, 'local');
+  assert.deepEqual(submissions, []);
+});
+
 for (const starter of [false, true]) {
   test('home retains ' + (starter ? 'edited examples' : 'typed prompts') + ' when storage is full', async context => {
     const studio = await openStudio(context);

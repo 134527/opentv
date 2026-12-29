@@ -55,7 +55,7 @@ import {
 } from '../../utils/composerFiles';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 import { HomeImportMenu } from './HomeImportMenu';
-import { homePrompt } from './homePrompt';
+import { homePrompt, startupHomePrompt } from './homePrompt';
 import { HomeExamples } from './HomeExamples';
 import { HomeSeedanceBanner } from './HomeSeedanceBanner';
 import { ProjectListNotice } from './ProjectListNotice';
@@ -103,21 +103,21 @@ export function HomeView() {
   const drafts = useAppStore((s) => s.preferences);
   const scope = agentDraftScope(accountStatus);
   const storageKey = homeDraftKey(accountStatus);
-  const [texts, updateTexts] = useState<Record<string, string>>({});
+  const startup = useAppStore((s) => s.accountStatus ? null : s.startupHomePrompt);
   // Show the submitted draft while setup awaits confirmation without copying it to the signed-in account.
   const setupPrompt = useAppStore(s => s.modal?.kind === 'provider-setup' && s.modal.pendingAction?.kind === 'home-launch'
     ? s.modal.pendingAction.draft.content : undefined);
-  const draft = useMemo(() => homePrompt(drafts, scope, storageKey), [drafts, scope, storageKey]);
-  const savedPrompt = useMemo(() => draft.read(), [draft]);
-  const prompt = texts[scope] ?? savedPrompt;
+  const draft = useMemo(() => startup ? startupHomePrompt(drafts, startup) : homePrompt(drafts, scope, storageKey),
+    [drafts, scope, storageKey, startup]);
+  const [edited, setEdited] = useState<{ draft: typeof draft; value: string }>();
+  const prompt = useMemo(() => edited?.draft === draft ? edited.value : draft.read(), [draft, edited]);
   const [draftTracking] = useState(createHomeDraftTracking);
   const composingRef = useRef<boolean>(false);
   const setPrompt = useCallback((next: React.SetStateAction<string>) => {
     const value = typeof next === 'function' ? next(prompt) : next;
-    // Acceptance may arrive after navigation unmounted the composer.
     draft.write(value);
-    updateTexts(prev => ({ ...prev, [scope]: value }));
-  }, [scope, draft, prompt]);
+    setEdited({ draft, value });
+  }, [draft, prompt]);
   const example = useExampleReplacement(scope, { title: '', text: prompt }, next => setPrompt(next.text));
   const markDraftEditedIfNeeded = (value: string) => {
     if (composingRef.current) return;
