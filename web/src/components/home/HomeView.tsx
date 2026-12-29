@@ -30,6 +30,7 @@ import { normalizeTrackingAgentId, normalizeTrackingModelId } from '@shared/trac
 import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
 import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { buildWorkspacePath } from '../../router/paths';
+import { homeFilePrompt } from '../../i18n/home-files';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { useAppStore } from '../../store/useAppStore';
 import { useHomeDraftScope } from './useHomeDraftScope';
@@ -579,12 +580,14 @@ export function HomeView() {
       if (!bootstrapped) await useAppStore.getState().bootstrap(); // The agent needs the resolved account.
       const firstStem = filesToUpload[0]?.name.replace(/\.[^.]+$/, '') || '';
       const shortTitle = (trimmedPrompt || firstStem).replace(/\s+/g, ' ').slice(0, 18);
+      const directorPrompt = trimmedPrompt || homeFilePrompt(useAppStore.getState().locale, filesToUpload);
       const created = await createProject({
         name: shortTitle || (isZh ? 'AI 创作项目' : 'AI Studio Project'),
         kind: 'short-drama',
         aspectRatio,
-        description: trimmedPrompt,
-        initialPrompt: trimmedPrompt,
+        description: directorPrompt,
+        initialPrompt: directorPrompt,
+        agentPrompt: trimmedPrompt,
         draftId,
         initialFiles: filesToUpload.length ? filesToUpload : undefined,
         launchAgent: true,

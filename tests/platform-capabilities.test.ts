@@ -1006,13 +1006,23 @@ test('a superseded startup lookup cannot assign a Home edit to either workspace'
   const { startupHomePrompt } = await vite.ssrLoadModule('/src/components/home/homePrompt.ts');
   const original = { ...signedIn, workspaceId: 'one' };
   const current = { ...signedIn, workspaceId: 'two' };
+  const peer = Promise.withResolvers<void>();
+  let retryProjects = false;
   const pending = Promise.withResolvers<void>();
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === apiUrl('/account/status')) {
       await pending.promise;
       return Response.json({ account: original });
     }
-    if (url === apiUrl('/account/status?refresh=true')) return Response.json({ account: current });
+    if (url === apiUrl('/account/status?refresh=true')) {
+      await peer.promise;
+      return Response.json({ account: current });
+    }
+    if (url.startsWith(apiUrl('/projects'))) {
+      return retryProjects
+        ? Response.json({ projects: [], draftScope: store.agentDraftScope(current) })
+        : new Response(null, { status: 503 });
+    }
     return Response.json({ providers: [], projects: [], agents: [], tasks: [], templates: [], models: [] });
   });
   const state = store.useAppStore.getState;
@@ -1023,7 +1033,12 @@ test('a superseded startup lookup cannot assign a Home edit to either workspace'
   const complete = state().bootstrap();
   await state().bootstrap('local');
   startupHomePrompt(preferences, state().startupHomePrompt).write('unassigned');
-  await state().refreshAccount(true, { skipModels: true, fromOtherTab: true });
+  const refresh = state().refreshAccount(true, { skipModels: true, fromOtherTab: true });
+  retryProjects = true;
+  await state().refreshProjects();
+  assert.equal(state().startupDraftScope, store.agentDraftScope(current));
+  peer.resolve();
+  await refresh;
   pending.resolve();
   await complete;
   assert.equal(state().accountStatus.workspaceId, 'two');

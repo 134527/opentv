@@ -16,6 +16,7 @@ import {
 import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
 import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
+import type { CreateProjectInput } from './createProject';
 import type { StartupHomePrompt } from '../components/home/homePrompt';
 import { agentDraftScope } from './draftScope';
 import { createUiPreferencesSync } from './uiPreferencesSync';
@@ -74,7 +75,6 @@ import {
 import type {
   AccountStatus,
   AgentExecutionMode,
-  AgentExplicitSettings,
   AgentFollowUpMode,
   AgentMessage,
   AgentPermissionMode,
@@ -110,7 +110,6 @@ import type {
 import type { LinkBilling } from '@shared/link-billing';
 import { pricingPageAreas, type OpenPricingPage } from '../tracking/pricing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
-import { homeFilePrompt } from '../i18n/home-files';
 import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricingErrors';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
@@ -886,22 +885,7 @@ export interface AppState extends ConfirmationState {
     nextProjectId: string | null;
     nextCanvasId: string | null;
   };
-  createProject: (input: {
-    name: string;
-    kind?: ProjectMetadata['kind'];
-    aspectRatio?: AspectRatio;
-    description?: string;
-    initialPrompt?: string; draftId?: string; source?: 'seedance_banner'; entryId?: string;
-    initialFiles?: File[];
-    launchAgent?: boolean;
-    agentId?: string;
-    modelId?: string;
-    explicitSettings?: AgentExplicitSettings;
-    reasoning?: string;
-    mode?: AgentExecutionMode;
-    permissionMode?: AgentPermissionMode;
-    mentions?: MentionItem[];
-  }) => Promise<ProjectMetadata>;
+  createProject: (input: CreateProjectInput) => Promise<ProjectMetadata>;
   updateProject: (
     projectId: string,
     patch: Partial<Pick<ProjectMetadata, 'name' | 'description' | 'aspectRatio' | 'activeCanvasId' | 'tags'>>,
@@ -1248,6 +1232,11 @@ function createAppStore(
 
   const { hasUnsavedChanges } = canvasSaves;
   let pendingAccountChange: Promise<unknown> | undefined;
+  // A project-list retry can reveal the peer's workspace before the account refresh finishes.
+  function discardUnassignedHomeEdit() {
+    if (!mountedBuild && store.getState().startupHomePrompt.save) store.setState({ startupHomePrompt: {} });
+  }
+
   let changeSequence = 0;
   function notifyAccountChange(key = ACCOUNT_CHANGE_KEY, phase = 'updated') {
     if (capabilities !== standalone || signal.aborted) return;
@@ -2081,13 +2070,12 @@ function createAppStore(
   createProject: async (input) => {
     const lifetime = accountLifetime;
     workspaceNavSeq += 1;
-    const filePrompt = !input.initialPrompt ? homeFilePrompt(get().locale, input.initialFiles) : undefined;
     const { project, canvas, draftScope } = await api.createProject({
       name: input.name,
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
-      description: filePrompt ?? input.description, locale: get().locale,
-      initialPrompt: filePrompt ?? input.initialPrompt, draftId: input.draftId, source: input.source, entryId: input.entryId,
+      description: input.description, locale: get().locale,
+      initialPrompt: input.initialPrompt, draftId: input.draftId, source: input.source, entryId: input.entryId,
     }, needsDraftScope(get()));
 
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
@@ -2125,7 +2113,8 @@ function createAppStore(
     // here leaves the old URL (and active tab) pointing at the previous project.
     const loadingSessions = get().loadSessions(project.id, targetCanvasId);
 
-    if (input.launchAgent && (input.initialPrompt?.trim() || uploadedAttachments.length > 0)) {
+    const agentPrompt = (input.agentPrompt ?? input.initialPrompt)?.trim() ?? '';
+    if (input.launchAgent && (agentPrompt || uploadedAttachments.length > 0)) {
       await loadingSessions;
       lifetime.signal.throwIfAborted();
       set({ agentDock: 'sidebar' });
@@ -2138,7 +2127,7 @@ function createAppStore(
         input.permissionMode ?? get().userSettings.permissionMode ?? 'auto';
       void get().startAgentTurn(project.id, sessions[0]?.id, {
         canvasId: targetCanvasId,
-        content: input.initialPrompt?.trim() ?? '',
+        content: agentPrompt,
         agentId: input.agentId,
         modelId: input.modelId,
         explicitSettings: input.explicitSettings,
@@ -3630,6 +3619,7 @@ function createAppStore(
   },
 
   refreshAccount: async (refresh, opts) => {
+    if (opts?.fromOtherTab) discardUnassignedHomeEdit();
     if (pendingAccountChange) await pendingAccountChange.catch(() => null);
     if (signal.aborted) return null;
     const version = ++accountRequest;
@@ -3686,7 +3676,10 @@ function createAppStore(
   syncAccountOnReturn: async (fromOtherTab) => {
     // The shell owns account changes. Only a checkout return needs a host refresh.
     if (!get().standalone && (fromOtherTab || !pendingCheckout)) return;
-    if (fromOtherTab) ++accountRequest;
+    if (fromOtherTab) {
+      ++accountRequest;
+      discardUnassignedHomeEdit();
+    }
     if (pendingAccountChange) await pendingAccountChange.catch(() => null);
     if (signal.aborted) return;
     if (!fromOtherTab && stopLoginPoll?.isActive() && !get().accountStatus?.signedIn) return;
@@ -3699,6 +3692,7 @@ function createAppStore(
   beginPeerLogin: () => {
     if (mountedBuild || !get().standalone || pendingAccountChange || get().accountStatus?.signedIn) return false;
     ++accountRequest;
+    discardUnassignedHomeEdit();
     set({ loginNotice: 'starting', loginIncomplete: false });
     stopLoginPoll?.();
     return true;
