@@ -27,6 +27,7 @@ interface QuotaFixtureOptions {
   ffmpegPath?: string;
   mediaBatches?: boolean;
   videoQuota?: number;
+  videoTaskPrefix?: string;
   missingAssets?: boolean;
   noIdentity?: boolean;
   unpricedDownloadFailure?: boolean;
@@ -304,7 +305,7 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
         return json({ error: 'video_concurrency_limit_exceeded' }, 429);
       }
 
-      const taskId = `vwt_${++taskSeq}`;
+      const taskId = (opts.videoTaskPrefix ?? 'vwt_') + ++taskSeq;
       state.activeVideoTasks.add(taskId);
       state.videoAttempts.push({
         model: String(body.model ?? ''),

@@ -2682,7 +2682,7 @@ async function pollOpenDesignTask(
   modality: 'image' | 'video' | 'audio' = 'image',
   onFailed?: (cost?: number) => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
-  videoTaskId?: string, recoverable = false, // Stop early on an unconfirmed task only with a recoverable order.
+  { videoTaskId, recoverable = false, privateId }: { videoTaskId?: string; recoverable?: boolean; privateId?: string } = {},
 ): Promise<Record<string, any>> {
   const startedAt = Date.now();
   const { mediaPollDelay, mediaTaskError, pollMediaResponse, videoPollState } = await import('./media-recovery.ts');
@@ -2731,10 +2731,12 @@ async function pollOpenDesignTask(
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(String(task.status))) {
       currentGeneration()?.taskFailed(task.error?.code ?? task.error);
       await onFailed?.(videoCost(task));
-      // Support can find failed media without collecting a prompt or credentials.
+      // Batch task IDs are shown only in the owner-verified preview.
       const id = new URL(taskUrl).pathname.split('/').pop();
-      const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
-      throw createOpenDesignTaskFailureError(modality, String(task.status), mediaTaskError(task), ref);
+      const ref = !privateId && id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
+      const failure = createOpenDesignTaskFailureError(modality, String(task.status), mediaTaskError(task), ref);
+      if (privateId) failure.message = failure.message.replaceAll(privateId, '…');
+      throw failure;
     }
     if (videoTaskId) live = videoPollState(live, task, Date.now() - startedAt);
     const shown = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
@@ -2908,7 +2910,7 @@ async function collectImage(imageTaskId: string, auth: VideoAuth, opts: import('
     auth.workspaceId,
     'image',
     opts.batchItem ? async cost => opts.batchItem?.failed(cost) : undefined,
-    opts.onProgress,
+    opts.onProgress, { privateId: opts.batchItem ? imageTaskId : undefined },
   );
   const actualCostUsd = extractUpstreamCostUsd(task);
   currentGeneration()?.recordCharge(actualCostUsd);
@@ -3431,15 +3433,11 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
     );
     try {
       task = await pollOpenDesignTask(
-        taskUrl,
-        activeAuth.token,
-        600_000,
-        opts.signal,
-        activeAuth.workspaceId,
-        'video',
+        taskUrl, activeAuth.token, 600_000, opts.signal, activeAuth.workspaceId, 'video',
         async cost => opts.onReceipt?.({ ...receipt, status: 'failed', ...(opts.videoBatch && cost && { actualCostUsd: cost }) }, activeSpec!),
         opts.onProgress,
-        submittedTaskId, Boolean(opts.recoverableOrder && (activeAuth.userId || activeAuth.email)),
+        { videoTaskId: submittedTaskId, recoverable: Boolean(opts.recoverableOrder && (activeAuth.userId || activeAuth.email)),
+          privateId: opts.videoBatch ? submittedTaskId : undefined },
       );
     } catch (err) {
       if (err instanceof VideoPendingError) {

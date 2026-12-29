@@ -219,7 +219,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
   const exportHint = t.workspace.addNodeBeforeExport;
   const qCopy = queueCopy[locale];
   const localizeJobKind = (kind: WorkflowJob['kind']): string => qCopy.jobKind[kind] ?? kind;
-  const getJobTitle = (j: WorkflowJob): string => {
+  const getJobTitle = (j: Pick<WorkflowJob, 'nodeId' | 'projectId' | 'canvasId' | 'kind'>): string => {
     if (j.nodeId) {
       const doc =
         loadedCanvases[`${j.projectId}:${j.canvasId}`] ??
@@ -704,6 +704,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>{copy.renderJobs}</PopoverTitle>
             {recoverable.map(order => (
               <div key={order.id} style={{ overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
+                {batches && !order.compatible && <strong>{getJobTitle({ ...order, projectId: project.id, kind: 'node' })}</strong>}
                 <div>{order.workspaceId || videoCopy.original} · {videoTaskLabel(order.taskId, batches, order)}</div>
                 <div>
                   {order.status === 'pending' ? pendingOrderNotice(videoCopy, order.waitTimedOut) : videoCopy.ready}

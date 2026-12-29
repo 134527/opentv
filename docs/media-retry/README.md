@@ -101,6 +101,12 @@ The original account and workspace show the following menu labels.
 | --- | --- |
 | ![ja-JP owner-1](ja-JP-owner-1.png) | ![ko-KR owner-1](ko-KR-owner-1.png) |
 
+## Queue identification
+
+Pending platform orders show the node title in the queue. The example uses Sunrise and Sunset in the same workspace. Selecting Sunset retrieved that video and left Sunrise pending. Failed platform polls omit the task ID suffix in error details and tooltips.
+
+![Two pending videos with their node titles](zh-CN-two-videos.png)
+
 ## Narrow windows
 
 With the feature enabled, a platform task ID is shown in the verified dock. The timeout notice omits the raw ID. The task queue, notifications, changed-settings notices, remake and reorder confirmations use an ellipsis for platform IDs. Confirmed custom provider receipts retain their task IDs. A host without a comparable account scope keeps the original recovery controls but cannot display the platform ID or billing shortcut.

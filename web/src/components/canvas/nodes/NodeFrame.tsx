@@ -156,7 +156,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const currentPlan = useAppStore(s => tierFailure && s.accountStatus?.signedIn ? planLabel(s) : undefined);
   const showTierUpgrade = currentPlan && !isPaidMultimodalPlan(currentPlan);
   // Older projects can contain the task ID in both halves of a saved failure.
-  const rawError = useAppStore(s => mediaBatches && nodeType === 'video' && data.errorMessage
+  const rawError = useAppStore(s => mediaBatches && (nodeType === 'video' || nodeType === 'image') && data.errorMessage
     ? maskedVideoFailure(data.errorMessage, s.getActiveProject()?.videoOrders, s.activeCanvasId, id)
     : data.errorMessage);
   const errorMessage = tierFailure && !isVideoDownloadFailure

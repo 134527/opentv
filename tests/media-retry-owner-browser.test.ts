@@ -252,3 +252,69 @@ test('a saved failure from an older project hides the platform ID after an accou
     }
   } finally { await browser.close(); }
 });
+
+test('long platform task IDs stay out of poll failures and legacy tooltips', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { mediaBatches: true, videoTaskPrefix: 'vwt_long_' });
+  const { store, executor } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Sunrise' });
+  const node = createVideoNode('film', 'Sunrise', 'Sunrise at sea');
+  await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+  state.pollHandler = taskId => ({ status: 'failed', error: { code: 'generic', task_id: taskId } });
+  const args = [project.id, canvas.id, node.id] as const;
+  const message = await executor.runNode(...args).then(() => assert.fail('Expected failure'), (err: Error) => err.message);
+  const [order] = (await store.getProject(project.id)).videoOrders!;
+  assert.equal(order.taskId, 'vwt_long_1');
+  await t.test('new failure', async () => {
+    assert.ok(!message.includes(order.taskId), message);
+    assert.ok(!(await store.getCanvas(project.id, canvas.id)).nodes[0].data.errorMessage?.includes(order.taskId));
+  });
+  await store.updateNode(...args, { data: { errorMessage: 'OpenDesign task failed: {"code":"generic"} (task_id=vwt_long_1)' } });
+  await state.switchAccount();
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  try {
+    const page = await browser.newPage();
+    await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+    const strip = await page.waitForSelector('.otv-node-error-strip', { timeout: 6000 });
+    assert.doesNotMatch(await strip!.evaluate(el => el.textContent + el.getAttribute('title')), /vwt_long_1/);
+  } finally { await browser.close(); }
+});
+
+test('the queue identifies pending platform videos by node title', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { mediaBatches: true, videoQuota: 2 });
+  const { store, executor } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Ocean' });
+  const nodes = ['Sunrise', 'Sunset'].map((name, index) => createVideoNode('film-' + index, name, name));
+  await store.updateCanvas(project.id, canvas.id, { nodes });
+  state.pollFailure = { status: 401, body: {} };
+  for (const node of nodes) await assert.rejects(executor.runNode(project.id, canvas.id, node.id));
+  state.pollFailure = undefined;
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1600, height: 1120 });
+    await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+    await page.waitForSelector('.react-flow__node[data-id="film-1"]');
+    await page.locator('.otv-subbar-jobs-pill').click();
+    const buttons = '[data-testid="recover-video-order"]';
+    await page.waitForSelector(buttons);
+    const rows = await page.$$eval(buttons, els => els.map(el => el.parentElement!.textContent!));
+    assert.equal(rows.length, 2);
+    assert.ok(rows[0].includes('Sunrise') && rows[1].includes('Sunset'), JSON.stringify(rows));
+    assert.doesNotMatch(rows.join(' '), /vwt_/);
+    if (browserTestConfig.screenshots) {
+      await mkdir(browserTestConfig.screenshots, { recursive: true });
+      const popover = await page.waitForSelector('.otv-popover:has([data-testid="recover-video-order"])');
+      await popover!.screenshot({ path: join(browserTestConfig.screenshots, 'two-videos.png') });
+    }
+    await (await page.$$(buttons))[1].click();
+    await t.waitFor(async () => assert.deepEqual((await store.getProject(project.id)).videoOrders!.map(o => o.status),
+      ['pending', 'saved']), { timeout: 10000 });
+    assert.equal(state.requests.length, 2);
+  } finally { await browser.close(); }
+});
